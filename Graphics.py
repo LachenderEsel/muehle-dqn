@@ -2,7 +2,10 @@
 # Neu geschrieben im Dezember 2026.
 """Mühle im 8-Bit-Stil. Start:  python Graphics.py   (braucht: pip install pygame)
 
-Du spielst Schwarz und fängst an. Tasten: 1-4 Gegner, Leertaste nochmal, M Ton, Esc Menü.
+Du spielst Schwarz und fängst an. Oder du lässt im Modus "KI gegen KI" zwei Methoden gegeneinander antreten.
+Tasten: 1-5 Menü, Pfeile Methode wechseln, Leertaste nochmal, T Tempo, M Ton, Esc Menü.
+
+Neue Methode einbauen: unten bei METHODEN eintragen und in Spiel.lade() laden.
 """
 import math
 import os
@@ -31,7 +34,8 @@ RASTER = [25, 100, 175, 250, 325, 400, 475]
 PUNKTE = [(RASTER[x], RASTER[y]) for x, y in      # Mittelpunkte der 24 Felder auf dem Brett
           [(0, 0), (3, 0), (6, 0), (1, 1), (3, 1), (5, 1), (2, 2), (3, 2), (4, 2), (0, 3), (1, 3), (2, 3),
            (4, 3), (5, 3), (6, 3), (2, 4), (3, 4), (4, 4), (1, 5), (3, 5), (5, 5), (0, 6), (3, 6), (6, 6)]]
-GEGNER = [("leicht", "LEICHT"), ("mittel", "MITTEL"), ("schwer", "SCHWER"), ("dqn", "DEIN DQN")]
+METHODEN = ["dqn", "td"]                                      # lernende Verfahren (Pfeile im Menü)
+ALLE = ["zufall", "leicht", "mittel", "schwer"] + METHODEN    # Auswahl für "KI gegen KI"
 DU, ER = 1, -1              # wie in MillEnv: 1 = schwarz, -1 = weiß (bei dir gelb)
 
 # ---------- Pixelschrift: jeder Buchstabe 5x7, eine Hex-Zahl pro Zeile ----------
@@ -49,7 +53,7 @@ SCHRIFT = {z: [int(h, 16) for h in zeilen.split()] for z, zeilen in {
     "4": "02 06 0A 12 1F 02 02", "5": "1F 10 1E 01 01 11 0E", "6": "06 08 10 1E 11 11 0E",
     "7": "1F 01 02 04 08 08 08", "8": "0E 11 11 0E 11 11 0E", "9": "0E 11 11 0F 01 02 0C",
     ".": "00 00 00 00 00 0C 0C", "!": "04 04 04 04 04 00 04", "?": "0E 11 01 06 04 00 04",
-    ":": "00 0C 0C 00 0C 0C 00", "-": "00 00 00 0E 00 00 00", " ": "00 00 00 00 00 00 00",
+    ":": "00 0C 0C 00 0C 0C 00", "<": "02 06 0E 1E 0E 06 02", ">": "08 0C 0E 0F 0E 0C 08", "-": "00 00 00 0E 00 00 00", " ": "00 00 00 00 00 00 00",
 }.items()}
 
 
@@ -260,7 +264,9 @@ class Spiel:
         self.lade_bilder()
         pygame.display.set_icon(self.steine[ER])
         self.uhr, self.laeuft, self.szene, self.hinweis = pygame.time.Clock(), True, "menue", ""
-        self.env = self.npc = self.stufe = None
+        self.env, self.methode, self.duell, self.tempo = None, 0, [ALLE.index("dqn"), ALLE.index("td")], 1
+        self.paarung, self.punkte = None, {DU: 0, ER: 0}
+        self.ende_gemeldet = False
         self.animationen, self.anim_start = [], None
 
     def jetzt(self):
@@ -302,25 +308,46 @@ class Spiel:
         self.bild.blit(self.geist, (BRETT_X + PUNKTE[feld][0] - 30, BRETT_Y + PUNKTE[feld][1] - 30))
 
     # ----- Spielablauf -----
-    def starte(self, stufe):
+    @staticmethod
+    def lade(art):
+        if art == "du":
+            return None
+        if art == "dqn":
+            from dqn import DQNPlayer                          # erst hier, weil PyTorch langsam lädt
+            return DQNPlayer()
+        if art == "td":
+            from td import TDPlayer
+            return TDPlayer()
+        return make_npc(art)
+
+    def starte(self, schwarz, gelb):
+        """Beide sind "du" oder eine Methode, z. B. starte("du", "mittel") oder starte("dqn", "td")."""
+        art = schwarz
         try:
-            if stufe == "dqn":
-                self.lade_text("LADE DQN...")
-                from dqn import DQNPlayer                      # erst hier, weil PyTorch langsam lädt
-                self.npc = DQNPlayer()
-            else:
-                self.npc = make_npc(stufe)
+            if schwarz in METHODEN or gelb in METHODEN:
+                self.lade_text("LADE KI...")
+            self.spieler = {}
+            for seite, art in ((DU, schwarz), (ER, gelb)):
+                self.spieler[seite] = self.lade(art)
         except Exception as fehler:
-            print("Gegner konnte nicht geladen werden:", fehler)
-            self.hinweis = "DQN.PT FEHLT - ERST TRAINIEREN!" if isinstance(fehler, FileNotFoundError) \
-                else "FEHLER - SIEHE KONSOLE"
+            print("Konnte nicht geladen werden:", art, "-", fehler)
+            fehlt = isinstance(fehler, FileNotFoundError)
+            self.hinweis = f"{art}.PT FEHLT - ERST TRAINIEREN!" if fehlt else "FEHLER - SIEHE KONSOLE"
             self.szene = "menue"
             self.klang.spiele("fehler")
             return
-        self.hinweis, self.stufe, self.szene, self.env = "", stufe, "spiel", MillEnv()
+        if (schwarz, gelb) != self.paarung:
+            self.paarung, self.punkte, self.tempo = (schwarz, gelb), {DU: 0, ER: 0}, 1
+        self.hinweis, self.szene, self.env = "", "spiel", MillEnv()
+        # Zwei gelernte Modelle spielen sonst immer exakt dieselbe Partie: je zwei Zufallszüge am Anfang
+        self.zufallszuege = 4 if schwarz in METHODEN and gelb in METHODEN else 0
         self.sicht = [0] * 24                                  # was gerade zu sehen ist (hinkt bei Animationen nach)
-        self.auswahl, self.animationen, self.anim_start, self.npc_ab, self.ende_gemeldet = None, [], None, 0, False
+        self.auswahl, self.animationen, self.anim_start, self.ende_gemeldet = None, [], None, False
+        self.npc_ab = self.jetzt() + NPC_PAUSE
         self.klang.spiele("start")
+
+    def zuschauen(self):
+        return self.spieler[DU] is not None
 
     def lade_text(self, text):
         self.hintergrund()
@@ -328,7 +355,7 @@ class Spiel:
         pygame.display.flip()
 
     def du_bist_dran(self):
-        return self.env.isFinished() == 0 and self.env.isPlaying == DU and not self.animationen
+        return self.env.isFinished() == 0 and self.spieler[self.env.isPlaying] is None and not self.animationen
 
     def ziele(self, von):
         frei = [f for f in range(24) if self.env.board[f] == 0]
@@ -382,12 +409,16 @@ class Spiel:
 
     def npc_zug(self):
         waehlt = self.env.moveNeeded == 1
-        aktion = self.npc.act(self.env)
+        if self.zufallszuege and self.env.moveNeeded == 0:
+            self.zufallszuege -= 1
+            aktion = int(random.choice(list(self.env.getValidMoves())))
+        else:
+            aktion = self.spieler[self.env.isPlaying].act(self.env)
         self.auswahl = aktion if waehlt else None
         if waehlt:
             self.klang.spiele("waehlen")
         self.teilaktion(aktion)
-        self.npc_ab = self.jetzt() + NPC_PAUSE
+        self.npc_ab = self.jetzt() + NPC_PAUSE / self.tempo
 
     def aktualisiere(self):
         if self.szene != "spiel":
@@ -398,16 +429,19 @@ class Spiel:
                 self.anim_start = self.jetzt()
                 self.klang.spiele(anim.ton)
                 anim.start(self)
-            elif self.jetzt() - self.anim_start >= anim.dauer:
+            elif (self.jetzt() - self.anim_start) * self.tempo >= anim.dauer:
                 anim.ende(self)
                 self.animationen.pop(0)
                 self.anim_start = None
-                self.npc_ab = self.jetzt() + NPC_PAUSE
+                self.npc_ab = self.jetzt() + NPC_PAUSE / self.tempo
         elif self.env.isFinished() != 0:
             if not self.ende_gemeldet:
+                ende = int(self.env.isFinished())
                 self.ende_gemeldet, self.auswahl = True, None
-                self.klang.spiele({DU: "sieg", ER: "verloren", 2: "remis"}[int(self.env.isFinished())])
-        elif self.env.isPlaying == ER and self.jetzt() >= self.npc_ab:
+                if ende in self.punkte:
+                    self.punkte[ende] += 1
+                self.klang.spiele("remis" if ende == 2 else "verloren" if ende == ER and not self.zuschauen() else "sieg")
+        elif self.spieler[self.env.isPlaying] is not None and self.jetzt() >= self.npc_ab:
             self.npc_zug()
 
     # ----- Eingaben -----
@@ -417,36 +451,95 @@ class Spiel:
                 return feld
         return None
 
+    # Menü-Knöpfe: drei NPCs, ein Wähler für die Methoden, KI gegen KI
     def knoepfe(self):
-        return [(stufe, name, pygame.Rect(110, 340 + i * 78, 340, 60)) for i, (stufe, name) in enumerate(GEGNER)]
+        return [pygame.Rect(90, 276 + i * 72, 380, 56) for i in range(5)]
+
+    @staticmethod
+    def pfeile(rect):
+        """Klickflächen für < und > in einem Wähler"""
+        return pygame.Rect(rect.x + 60, rect.y, 52, rect.h), pygame.Rect(rect.right - 56, rect.y, 56, rect.h)
+
+    DUELL = {DU: pygame.Rect(90, 210, 380, 64), ER: pygame.Rect(90, 360, 380, 64)}
+    DUELL_START = pygame.Rect(150, 500, 260, 70)
+
+    def menue_wahl(self, i):
+        if i < 3:
+            self.starte("du", ("leicht", "mittel", "schwer")[i])
+        elif i == 3:
+            self.starte("du", METHODEN[self.methode])
+        else:
+            self.szene, self.hinweis = "duell", ""
+            self.klang.spiele("waehlen")
+
+    def blaettern(self, richtung, seite=None):
+        if seite is None:
+            self.methode = (self.methode + richtung) % len(METHODEN)
+        else:
+            i = 0 if seite == DU else 1
+            self.duell[i] = (self.duell[i] + richtung) % len(ALLE)
+        self.klang.spiele("waehlen")
+
+    def duell_start(self):
+        self.paarung = None                                    # neuer Wettkampf: Stand wieder 0:0
+        self.starte(*(ALLE[i] for i in self.duell))
+
+    def taste(self, e):
+        if e.key == pygame.K_m:
+            self.klang.an = not self.klang.an and bool(self.klang.klaenge)
+        elif e.key == pygame.K_ESCAPE:
+            if self.szene == "menue":
+                self.laeuft = False
+            self.szene = "duell" if self.szene == "spiel" and self.zuschauen() else "menue"
+        elif self.szene == "menue":
+            if e.unicode in ("1", "2", "3", "4", "5"):
+                self.menue_wahl(int(e.unicode) - 1)
+            elif e.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                self.blaettern(1 if e.key == pygame.K_RIGHT else -1)
+        elif self.szene == "duell":
+            if e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                self.duell_start()
+        elif e.key == pygame.K_SPACE and self.ende_gemeldet:
+            self.starte(*self.paarung)
+        elif e.key == pygame.K_t and self.zuschauen():
+            self.tempo = {1: 2, 2: 4, 4: 1}[self.tempo]
+
+    def mausklick(self, pos):
+        if self.szene == "menue":
+            for i, rect in enumerate(self.knoepfe()):
+                if rect.collidepoint(pos):
+                    links, rechts = self.pfeile(rect)
+                    if i == 3 and links.collidepoint(pos):
+                        self.blaettern(-1)
+                    elif i == 3 and rechts.collidepoint(pos):
+                        self.blaettern(1)
+                    else:
+                        self.menue_wahl(i)
+                    return
+        elif self.szene == "duell":
+            for seite, rect in self.DUELL.items():
+                links, rechts = self.pfeile(rect)
+                if links.collidepoint(pos):
+                    self.blaettern(-1, seite)
+                elif rechts.collidepoint(pos):
+                    self.blaettern(1, seite)
+            if self.DUELL_START.collidepoint(pos):
+                self.duell_start()
+        elif self.ende_gemeldet:
+            self.starte(*self.paarung)
+        else:
+            feld = self.feld_unter(pos)
+            if feld is not None:
+                self.klick(feld)
 
     def eingaben(self):
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 self.laeuft = False
             elif e.type == pygame.KEYDOWN:
-                if e.key == pygame.K_m:
-                    self.klang.an = not self.klang.an and bool(self.klang.klaenge)
-                elif e.key == pygame.K_ESCAPE:
-                    if self.szene == "menue":
-                        self.laeuft = False
-                    self.szene = "menue"
-                elif self.szene == "menue" and e.unicode in ("1", "2", "3", "4"):
-                    self.starte(GEGNER[int(e.unicode) - 1][0])
-                elif self.szene == "spiel" and e.key == pygame.K_SPACE and self.ende_gemeldet:
-                    self.starte(self.stufe)
+                self.taste(e)
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-                if self.szene == "menue":
-                    for stufe, _, rect in self.knoepfe():
-                        if rect.collidepoint(e.pos):
-                            self.starte(stufe)
-                            break
-                elif self.ende_gemeldet:
-                    self.starte(self.stufe)
-                else:
-                    feld = self.feld_unter(e.pos)
-                    if feld is not None:
-                        self.klick(feld)
+                self.mausklick(e.pos)
 
     # ----- Zeichnen -----
     def hintergrund(self):
@@ -456,22 +549,58 @@ class Spiel:
                 if (x + y) // 40 % 2:
                     pygame.draw.rect(self.bild, NACHT2, (x, y, 40, 40))
 
+    def knopf(self, rect, text=None, zahl=None, waehler=None):
+        """Normaler Knopf (text) oder Wähler mit Pfeilen (waehler = Name in der Mitte)"""
+        maus = pygame.mouse.get_pos()
+        an = rect.collidepoint(maus)
+        kasten(self.bild, rect.move(PX, PX), SCHWARZ, SCHWARZ)
+        r = rect.move(PX, PX) if an and waehler is None else rect      # Knopf wird "gedrückt"
+        kasten(self.bild, r, GELB if an and waehler is None else CREME)
+        y = r.centery - 14
+        if zahl:
+            schreibe(self.bild, zahl, r.x + 24, y, 4, ROT)
+        if waehler is None:
+            if zahl:
+                schreibe(self.bild, text, r.x + 72, y, 4, KOHLE)
+            else:
+                schreibe(self.bild, text, r.centerx, y, 4, KOHLE, mittig=True)
+            return
+        links, rechts = self.pfeile(rect)
+        mitte = pygame.Rect(links.right, rect.y, rechts.x - links.right, rect.h)
+        if zahl and mitte.collidepoint(maus):
+            pygame.draw.rect(self.bild, GELB, mitte.inflate(0, -2 * PX))
+        for pfeil, zeichen in ((links, "<"), (rechts, ">")):
+            schreibe(self.bild, zeichen, pfeil.centerx, y, 4, ROT if pfeil.collidepoint(maus) else KOHLE, mittig=True)
+        schreibe(self.bild, waehler, mitte.centerx, y, 4, KOHLE, mittig=True)
+
     def zeichne_menue(self):
         self.hintergrund()
-        schreibe(self.bild, "MÜHLE", BREITE // 2 + 8, 88, 15, SCHWARZ, mittig=True)
-        schreibe(self.bild, "MÜHLE", BREITE // 2, 80, 15, GELB, mittig=True)
-        schreibe(self.bild, "8-BIT-EDITION", BREITE // 2, 216, 3, CREME, mittig=True)
-        schreibe(self.bild, self.hinweis or "GEGEN WEN SPIELST DU?", BREITE // 2, 288,
+        schreibe(self.bild, "MÜHLE", BREITE // 2 + 8, 68, 15, SCHWARZ, mittig=True)
+        schreibe(self.bild, "MÜHLE", BREITE // 2, 60, 15, GELB, mittig=True)
+        schreibe(self.bild, "8-BIT-EDITION", BREITE // 2, 186, 3, CREME, mittig=True)
+        schreibe(self.bild, self.hinweis or "GEGEN WEN SPIELST DU?", BREITE // 2, 236,
                  2 if self.hinweis else 3, ROT if self.hinweis else GRAU, mittig=True)
-        maus = pygame.mouse.get_pos()
-        for i, (_, name, rect) in enumerate(self.knoepfe()):
-            an = rect.collidepoint(maus)
-            kasten(self.bild, rect.move(PX, PX), SCHWARZ, SCHWARZ)
-            r = rect.move(PX, PX) if an else rect              # Knopf wird "gedrückt"
-            kasten(self.bild, r, GELB if an else CREME)
-            schreibe(self.bild, str(i + 1), r.x + 24, r.y + 16, 4, ROT)
-            schreibe(self.bild, name, r.x + 72, r.y + 16, 4, KOHLE)
+        for i, rect in enumerate(self.knoepfe()):
+            if i == 3:
+                self.knopf(rect, zahl="4", waehler="KI: " + METHODEN[self.methode])
+            else:
+                self.knopf(rect, ("LEICHT", "MITTEL", "SCHWER", "", "KI GEGEN KI")[i], zahl=str(i + 1))
         self.fusszeile(("M: STUMM" if self.klang.an else "M: TON AN") + "    ESC: ENDE", HOEHE - 36)
+
+    def zeichne_duell(self):
+        self.hintergrund()
+        schreibe(self.bild, "KI GEGEN KI", BREITE // 2 + 5, 85, 7, SCHWARZ, mittig=True)
+        schreibe(self.bild, "KI GEGEN KI", BREITE // 2, 80, 7, GELB, mittig=True)
+        schreibe(self.bild, "WER SPIELT GEGEN WEN?", BREITE // 2, 160, 3, GRAU, mittig=True)
+        for i, (seite, rect) in enumerate(self.DUELL.items()):
+            self.knopf(rect, waehler=ALLE[self.duell[i]])
+            if seite == ER:
+                for dx, dy in ((-PX, 0), (PX, 0), (0, -PX), (0, PX)):
+                    self.bild.blit(self.umriss, (rect.x + 10 + dx, rect.y + 7 + dy))
+            self.bild.blit(self.steine[seite], (rect.x + 10, rect.y + 7))
+        schreibe(self.bild, "VS", BREITE // 2, 302, 5, ROT, mittig=True)
+        self.knopf(self.DUELL_START, "START")
+        self.fusszeile("ENTER: START    ESC: ZURÜCK", HOEHE - 36)
 
     def fusszeile(self, text, y):
         schreibe(self.bild, text, BREITE // 2, y, 2, GRAU, mittig=True)
@@ -491,6 +620,11 @@ class Spiel:
 
     def meldung(self):
         ende = int(self.env.isFinished())
+        if self.zuschauen():
+            namen = {DU: self.paarung[0], ER: self.paarung[1]}
+            if ende and not self.animationen:
+                return "REMIS!" if ende == 2 else ("SCHWARZ: " if ende == DU else "GELB: ") + namen[ende] + " GEWINNT!"
+            return ("SCHWARZ" if self.env.isPlaying == DU else "GELB") + " IST DRAN" + "." * (self.jetzt() // 300 % 4)
         if ende and not self.animationen:
             return {DU: "DU HAST GEWONNEN!", ER: "DU HAST VERLOREN!", 2: "REMIS!"}[ende]
         if ende or self.env.isPlaying == ER:
@@ -513,8 +647,8 @@ class Spiel:
     def zeichne_spiel(self):
         self.hintergrund()
         env, blink = self.env, self.jetzt() // 250 % 2 == 0
-        self.zeichne_anzeige(30, DU, "DU", env.inHand[1], env.onBoard[1])
-        self.zeichne_anzeige(288, ER, dict(GEGNER)[self.stufe], env.inHand[0], env.onBoard[0])
+        self.zeichne_anzeige(30, DU, self.paarung[0], env.inHand[1], env.onBoard[1])
+        self.zeichne_anzeige(288, ER, self.paarung[1], env.inHand[0], env.onBoard[0])
 
         kasten(self.bild, (BRETT_X - 10, BRETT_Y - 10, 525, 525), SCHWARZ, SCHWARZ)
         kasten(self.bild, (BRETT_X - 10, BRETT_Y - 10, 520, 520), KOHLE)
@@ -544,19 +678,27 @@ class Spiel:
                     self.klammern(int(feld), ROT)
         if self.animationen and self.anim_start is not None:
             anim = self.animationen[0]
-            anim.zeichne(self, min((self.jetzt() - self.anim_start) / anim.dauer, 1))
+            anim.zeichne(self, min((self.jetzt() - self.anim_start) * self.tempo / anim.dauer, 1))
 
         kasten(self.bild, (20, 630, 520, 72), SCHWARZ, CREME)
         fertig = env.isFinished() != 0 and not self.animationen
         schreibe(self.bild, self.meldung(), BREITE // 2, 648, 3, GELB if fertig else CREME, mittig=True)
-        self.fusszeile("LEERTASTE: NOCHMAL    ESC: MENÜ" if fertig else
-                       "ESC: MENÜ    " + ("M: STUMM" if self.klang.an else "M: TON AN"), 680)
+        stand = f"STAND {self.punkte[DU]}:{self.punkte[ER]}  " if sum(self.punkte.values()) or self.zuschauen() else ""
+        if fertig:
+            fuss = stand + "LEERTASTE: NOCHMAL  ESC: " + ("ZURÜCK" if self.zuschauen() else "MENÜ")
+        elif self.zuschauen():
+            fuss = stand + f"T: TEMPO {self.tempo}X  ESC: ZURÜCK"
+        else:
+            fuss = stand + "ESC: MENÜ  " + ("M: STUMM" if self.klang.an else "M: TON AN")
+        self.fusszeile(fuss, 680)
 
     def schritt(self):
         self.eingaben()
         self.aktualisiere()
         if self.szene == "menue":
             self.zeichne_menue()
+        elif self.szene == "duell":
+            self.zeichne_duell()
         else:
             self.zeichne_spiel()
         pygame.display.flip()

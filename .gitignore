@@ -6,3 +6,6 @@ __pycache__/
 !dqn.pt
 log_*.csv
 Graphics_alt.py
+
+!td.pt
+td_log_*.csv
