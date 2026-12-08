@@ -4,6 +4,7 @@ This is a school project that aims to learn the game of Mill, also known as Nine
 algorithm. It has been parallelized with multiprocessing and uses keras and TensorFlow for the Neural Networks.
 
 ![The GUI](GUI_mühle.png)
+![The GUI](GUI_mühle_2.png)
 
 ## Table of Contents
 

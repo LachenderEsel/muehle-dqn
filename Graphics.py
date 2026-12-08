@@ -1,3 +1,5 @@
+# Ersetzt die Oberfläche aus Muele_AI von 42kangaroo (https://github.com/42kangaroo/Muele_AI), GPL-3.0.
+# Neu geschrieben im Dezember 2026.
 """Mühle im 8-Bit-Stil. Start:  python Graphics.py   (braucht: pip install pygame)
 
 Du spielst Schwarz und fängst an. Tasten: 1-4 Gegner, Leertaste nochmal, M Ton, Esc Menü.
@@ -20,7 +22,7 @@ VERPUFFUNG_DAUER = 700      # Dauer der Verpuffung (Millisekunden)
 NACHT, NACHT2 = (34, 32, 52), (40, 38, 61)
 CREME, KOHLE, WEISS = (255, 255, 204), (51, 51, 51), (255, 255, 255)
 SCHWARZ, GELB = (13, 12, 12), (236, 236, 29)
-ROT, GRUEN, GRAU, GRAU_HELL = (217, 87, 99), (75, 150, 60), (150, 150, 165), (205, 205, 215)
+ROT, GRUEN, GRAU, GRAU_HELL = (217, 87, 99), (46, 184, 76), (150, 150, 165), (205, 205, 215)
 
 PX = 5                      # ein "Pixel" deiner Bilder ist 5x5 Bildschirmpixel groß
 BREITE, HOEHE = 560, 712
@@ -274,19 +276,30 @@ class Spiel:
         self.steine["blitz"] = pygame.mask.from_surface(self.steine[DU]).to_surface(setcolor=WEISS, unsetcolor=(0, 0, 0, 0))
         umriss = pygame.mask.from_surface(self.steine[DU]).to_surface(setcolor=KOHLE, unsetcolor=(0, 0, 0, 0))
         self.umriss = umriss
-        self.geist = self.steine[DU].copy()                    # gerasterter Stein als Vorschau
+        self.ring = pygame.mask.from_surface(self.steine[DU]).to_surface(setcolor=WEISS, unsetcolor=(0, 0, 0, 0))
+        for seite, glanz in ((DU, (112, 112, 140)), (ER, (255, 255, 190))):      # Glanzpunkt oben links
+            for x, y in ((15, 10), (10, 15), (15, 15)):
+                self.steine[seite].fill(glanz, (x, y, PX, PX))
+        self.geist = pygame.Surface((60, 60), pygame.SRCALPHA)   # Vorschau: grün-weiß gerasterter Stein mit Umriss
+        for dx, dy in ((0, PX), (2 * PX, PX), (PX, 0), (PX, 2 * PX)):
+            self.geist.blit(umriss, (dx, dy))
+        self.geist.blit(pygame.mask.from_surface(self.steine[DU]).to_surface(setcolor=GRUEN, unsetcolor=(0, 0, 0, 0)), (PX, PX))
         for x in range(0, 50, PX):
             for y in range(0, 50, PX):
-                if (x + y) // PX % 2:
-                    self.geist.fill((0, 0, 0, 0), (x, y, PX, PX))
+                if (x + y) // PX % 2 and self.steine[DU].get_at((x, y)).a:
+                    self.geist.fill(WEISS, (x + PX, y + PX, PX, PX))
 
     def zeichne_stein(self, art, x, y):
         """x, y = Mittelpunkt auf dem Brett"""
         px, py = BRETT_X + x - 25, BRETT_Y + y - 25
-        if art != DU:                                          # dunkler Umriss für gelbe und weiße Steine
-            for dx, dy in ((-PX, 0), (PX, 0), (0, -PX), (0, PX)):
-                self.bild.blit(self.umriss, (px + dx, py + dy))
+        rand = self.ring if art == DU else self.umriss         # Schwarz: heller Rand, Gelb: dunkler Rand
+        for dx, dy in ((-PX, 0), (PX, 0), (0, -PX), (0, PX)):
+            self.bild.blit(rand, (px + dx, py + dy))
         self.bild.blit(self.steine[art], (px, py))
+
+    def zeichne_geist(self, feld):
+        """Vorschau, wo dein Stein landen würde"""
+        self.bild.blit(self.geist, (BRETT_X + PUNKTE[feld][0] - 30, BRETT_Y + PUNKTE[feld][1] - 30))
 
     # ----- Spielablauf -----
     def starte(self, stufe):
@@ -515,13 +528,14 @@ class Spiel:
         if self.du_bist_dran():
             maus = self.feld_unter(pygame.mouse.get_pos())
             if env.moveNeeded == 0 and maus is not None and env.board[maus] == 0:
-                self.bild.blit(self.geist, (BRETT_X + PUNKTE[maus][0] - 25, BRETT_Y + PUNKTE[maus][1] - 25))
+                self.zeichne_geist(maus)
             elif env.moveNeeded == 1 and self.auswahl is not None:
                 for feld in self.ziele(self.auswahl):
                     if feld == maus:
-                        self.bild.blit(self.geist, (BRETT_X + PUNKTE[feld][0] - 25, BRETT_Y + PUNKTE[feld][1] - 25))
+                        self.zeichne_geist(feld)
                     else:
                         x, y = PUNKTE[feld]
+                        kasten(self.bild, (BRETT_X + x - 20, BRETT_Y + y - 20, 40, 40), WEISS, KOHLE)
                         pygame.draw.rect(self.bild, GRUEN, (BRETT_X + x - 10, BRETT_Y + y - 10, 20, 20))
             elif env.moveNeeded == 1 and maus in [int(f) for f in env.getValidMoves()]:
                 self.klammern(maus, GRUEN)
