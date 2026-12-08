@@ -50,7 +50,7 @@ class MillEnv(object):
                         self.board[self.selected] = 0
                         self.moveNeeded = 1
                         self.checkerPositions[1 if self.isPlaying == 1 else 0].remove(self.selected)
-                        if (self.board == self.previusStates).all(axis=1).any():
+                        if self.getSummary(last_player)[0] <= last_state[0] and (self.board == self.previusStates).all(axis=1).sum() >= 2:
                             self.winner = 2
                             self.gamePhase = [3, 3]
                     else:
@@ -97,7 +97,7 @@ class MillEnv(object):
                     self.selected = None
                     self.moveNeeded = 1
                     self.isPlaying = -self.isPlaying
-                    if (self.board == self.previusStates).all(axis=1).any():
+                    if self.getSummary(last_player)[0] <= last_state[0] and (self.board == self.previusStates).all(axis=1).sum() >= 2:                        
                         self.winner = 2
                         self.gamePhase = [3, 3]
             elif self.moveNeeded == 3:  # delete opponent checker

@@ -1,2 +1,8 @@
 /run*/
 /.idea/
+
+__pycache__/
+*.pt
+!dqn.pt
+log_*.csv
+Graphics_alt.py
