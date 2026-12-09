@@ -3,7 +3,7 @@
 """Mühle im 8-Bit-Stil. Start:  python Graphics.py   (braucht: pip install pygame)
 
 Du spielst Schwarz und fängst an. Oder du lässt im Modus "KI gegen KI" zwei Methoden gegeneinander antreten.
-Tasten: 1-5 Menü, Pfeile Methode wechseln, Leertaste nochmal, T Tempo, M Ton, Esc Menü.
+Tasten: 1-5 Menü, Pfeile Methode wechseln, Leertaste nochmal, T Tempo, M Ton, L Sprache, Esc Menü.
 
 Neue Methode einbauen: unten bei METHODEN eintragen und in Spiel.lade() laden.
 """
@@ -18,6 +18,7 @@ from MillEnv import MillEnv
 from npcs import HORIZONTAL, LINES, NEIGHBORS, make_npc
 
 # ---------- Einstellungen: hier kannst du herumspielen ----------
+SPRACHE = "en"              # Startsprache: "en" oder "de" (im Spiel mit L umschalten)
 LAUTSTAERKE = 0.25          # 0 = stumm, 1 = laut
 NPC_PAUSE = 350             # so lange wartet der Gegner zwischen seinen Aktionen (Millisekunden)
 VERPUFFUNG_DAUER = 700      # Dauer der Verpuffung (Millisekunden)
@@ -36,6 +37,46 @@ PUNKTE = [(RASTER[x], RASTER[y]) for x, y in      # Mittelpunkte der 24 Felder a
            (4, 3), (5, 3), (6, 3), (2, 4), (3, 4), (4, 4), (1, 5), (3, 5), (5, 5), (0, 6), (3, 6), (6, 6)]]
 METHODEN = ["dqn", "td"]                                      # lernende Verfahren (Pfeile im Menü)
 ALLE = ["zufall", "leicht", "mittel", "schwer"] + METHODEN    # Auswahl für "KI gegen KI"
+
+# ---------- Alle Texte auf Deutsch und Englisch ----------
+TEXTE = {
+    "titel": ("MÜHLE", "MÜHLE"),
+    "untertitel": ("8-BIT-EDITION", "NINE MEN'S MORRIS - 8 BIT"),
+    "frage": ("GEGEN WEN SPIELST DU?", "WHO DO YOU WANT TO PLAY?"),
+    "ki": ("KI", "AI"),
+    "duell": ("KI GEGEN KI", "AI VS AI"),
+    "duell_frage": ("WER SPIELT GEGEN WEN?", "WHO PLAYS WHOM?"),
+    "start": ("START", "START"),
+    "laden": ("LADE KI...", "LOADING AI..."),
+    "fehlt": ("{art}.PT FEHLT - ERST TRAINIEREN!", "{art}.PT MISSING - TRAIN IT FIRST!"),
+    "fehler": ("FEHLER - SIEHE KONSOLE", "ERROR - SEE CONSOLE"),
+    "steine": ("HAND {hand} FELD {brett}", "HAND {hand} BOARD {brett}"),
+    "schwarz": ("SCHWARZ", "BLACK"),
+    "gelb": ("GELB", "YELLOW"),
+    "gewinnt": ("{farbe}: {name} GEWINNT!", "{farbe}: {name} WINS!"),
+    "ist_dran": ("{farbe} IST DRAN", "{farbe} TO MOVE"),
+    "gewonnen": ("DU HAST GEWONNEN!", "YOU WIN!"),
+    "verloren": ("DU HAST VERLOREN!", "YOU LOSE!"),
+    "remis": ("REMIS!", "DRAW!"),
+    "gegner_dran": ("GEGNER IST DRAN", "OPPONENT'S TURN"),
+    "nimm": ("MÜHLE! NIMM EINEN STEIN", "MILL! REMOVE A PIECE"),
+    "setze": ("SETZE EINEN STEIN", "PLACE A PIECE"),
+    "wohin": ("WOHIN DAMIT?", "WHERE TO?"),
+    "springen": ("WÄHLE - DU DARFST SPRINGEN", "PICK ONE - YOU CAN FLY"),
+    "waehle": ("WÄHLE EINEN STEIN", "PICK A PIECE"),
+    "stand": ("STAND {a}:{b}", "SCORE {a}:{b}"),
+    "nochmal": ("LEERTASTE: NOCHMAL", "SPACE: AGAIN"),
+    "tempo": ("T: TEMPO {t}X", "T: SPEED {t}X"),
+    "stumm": ("M: STUMM", "M: MUTE"),
+    "ton_an": ("M: TON AN", "M: SOUND ON"),
+    "sprache": ("L: ENGLISH", "L: DEUTSCH"),
+    "enter": ("ENTER: START", "ENTER: START"),
+    "esc_ende": ("ESC: ENDE", "ESC: QUIT"),
+    "esc_menue": ("ESC: MENÜ", "ESC: MENU"),
+    "esc_zurueck": ("ESC: ZURÜCK", "ESC: BACK"),
+}
+NAMEN = {"du": ("DU", "YOU"), "zufall": ("ZUFALL", "RANDOM"), "leicht": ("LEICHT", "EASY"),
+         "mittel": ("MITTEL", "MEDIUM"), "schwer": ("SCHWER", "HARD"), "dqn": ("DQN", "DQN"), "td": ("TD", "TD")}
 DU, ER = 1, -1              # wie in MillEnv: 1 = schwarz, -1 = weiß (bei dir gelb)
 
 # ---------- Pixelschrift: jeder Buchstabe 5x7, eine Hex-Zahl pro Zeile ----------
@@ -53,7 +94,7 @@ SCHRIFT = {z: [int(h, 16) for h in zeilen.split()] for z, zeilen in {
     "4": "02 06 0A 12 1F 02 02", "5": "1F 10 1E 01 01 11 0E", "6": "06 08 10 1E 11 11 0E",
     "7": "1F 01 02 04 08 08 08", "8": "0E 11 11 0E 11 11 0E", "9": "0E 11 11 0F 01 02 0C",
     ".": "00 00 00 00 00 0C 0C", "!": "04 04 04 04 04 00 04", "?": "0E 11 01 06 04 00 04",
-    ":": "00 0C 0C 00 0C 0C 00", "<": "02 06 0E 1E 0E 06 02", ">": "08 0C 0E 0F 0E 0C 08", "-": "00 00 00 0E 00 00 00", " ": "00 00 00 00 00 00 00",
+    ":": "00 0C 0C 00 0C 0C 00", "'": "04 04 08 00 00 00 00", "<": "02 06 0E 1E 0E 06 02", ">": "08 0C 0E 0F 0E 0C 08", "-": "00 00 00 0E 00 00 00", " ": "00 00 00 00 00 00 00",
 }.items()}
 
 
@@ -259,15 +300,23 @@ class Spiel:
     def __init__(self):
         pygame.init()
         self.bild = pygame.display.set_mode((BREITE, HOEHE), pygame.SCALED | pygame.RESIZABLE)
+        self.sprache = SPRACHE
         pygame.display.set_caption("Mühle")
         self.klang = Klang()
         self.lade_bilder()
         pygame.display.set_icon(self.steine[ER])
-        self.uhr, self.laeuft, self.szene, self.hinweis = pygame.time.Clock(), True, "menue", ""
+        self.uhr, self.laeuft, self.szene, self.hinweis = pygame.time.Clock(), True, "menue", None
         self.env, self.methode, self.duell, self.tempo = None, 0, [ALLE.index("dqn"), ALLE.index("td")], 1
         self.paarung, self.punkte = None, {DU: 0, ER: 0}
         self.ende_gemeldet = False
         self.animationen, self.anim_start = [], None
+
+    def t(self, schluessel, **werte):
+        """Text in der gewählten Sprache"""
+        return TEXTE[schluessel][self.sprache == "en"].format(**werte)
+
+    def name(self, art):
+        return NAMEN[art][self.sprache == "en"]
 
     def jetzt(self):
         return pygame.time.get_ticks()
@@ -325,20 +374,20 @@ class Spiel:
         art = schwarz
         try:
             if schwarz in METHODEN or gelb in METHODEN:
-                self.lade_text("LADE KI...")
+                self.lade_text(self.t("laden"))
             self.spieler = {}
             for seite, art in ((DU, schwarz), (ER, gelb)):
                 self.spieler[seite] = self.lade(art)
         except Exception as fehler:
             print("Konnte nicht geladen werden:", art, "-", fehler)
             fehlt = isinstance(fehler, FileNotFoundError)
-            self.hinweis = f"{art}.PT FEHLT - ERST TRAINIEREN!" if fehlt else "FEHLER - SIEHE KONSOLE"
+            self.hinweis = ("fehlt", {"art": art}) if fehlt else ("fehler", {})   # Text erst beim Zeichnen
             self.szene = "menue"
             self.klang.spiele("fehler")
             return
         if (schwarz, gelb) != self.paarung:
             self.paarung, self.punkte, self.tempo = (schwarz, gelb), {DU: 0, ER: 0}, 1
-        self.hinweis, self.szene, self.env = "", "spiel", MillEnv()
+        self.hinweis, self.szene, self.env = None, "spiel", MillEnv()
         # Zwei gelernte Modelle spielen sonst immer exakt dieselbe Partie: je zwei Zufallszüge am Anfang
         self.zufallszuege = 4 if schwarz in METHODEN and gelb in METHODEN else 0
         self.sicht = [0] * 24                                  # was gerade zu sehen ist (hinkt bei Animationen nach)
@@ -469,7 +518,7 @@ class Spiel:
         elif i == 3:
             self.starte("du", METHODEN[self.methode])
         else:
-            self.szene, self.hinweis = "duell", ""
+            self.szene, self.hinweis = "duell", None
             self.klang.spiele("waehlen")
 
     def blaettern(self, richtung, seite=None):
@@ -484,8 +533,16 @@ class Spiel:
         self.paarung = None                                    # neuer Wettkampf: Stand wieder 0:0
         self.starte(*(ALLE[i] for i in self.duell))
 
+    SPRACHKNOPF = pygame.Rect(476, 14, 70, 40)
+
+    def sprache_wechseln(self):
+        self.sprache = "de" if self.sprache == "en" else "en"
+        self.klang.spiele("waehlen")
+
     def taste(self, e):
-        if e.key == pygame.K_m:
+        if e.key == pygame.K_l:
+            self.sprache_wechseln()
+        elif e.key == pygame.K_m:
             self.klang.an = not self.klang.an and bool(self.klang.klaenge)
         elif e.key == pygame.K_ESCAPE:
             if self.szene == "menue":
@@ -505,7 +562,9 @@ class Spiel:
             self.tempo = {1: 2, 2: 4, 4: 1}[self.tempo]
 
     def mausklick(self, pos):
-        if self.szene == "menue":
+        if self.szene == "menue" and self.SPRACHKNOPF.collidepoint(pos):
+            self.sprache_wechseln()
+        elif self.szene == "menue":
             for i, rect in enumerate(self.knoepfe()):
                 if rect.collidepoint(pos):
                     links, rechts = self.pfeile(rect)
@@ -575,32 +634,41 @@ class Spiel:
 
     def zeichne_menue(self):
         self.hintergrund()
-        schreibe(self.bild, "MÜHLE", BREITE // 2 + 8, 68, 15, SCHWARZ, mittig=True)
-        schreibe(self.bild, "MÜHLE", BREITE // 2, 60, 15, GELB, mittig=True)
-        schreibe(self.bild, "8-BIT-EDITION", BREITE // 2, 186, 3, CREME, mittig=True)
-        schreibe(self.bild, self.hinweis or "GEGEN WEN SPIELST DU?", BREITE // 2, 236,
-                 2 if self.hinweis else 3, ROT if self.hinweis else GRAU, mittig=True)
+        schreibe(self.bild, self.t("titel"), BREITE // 2 + 8, 68, 15, SCHWARZ, mittig=True)
+        schreibe(self.bild, self.t("titel"), BREITE // 2, 60, 15, GELB, mittig=True)
+        schreibe(self.bild, self.t("untertitel"), BREITE // 2, 186, 3, CREME, mittig=True)
+        hinweis = self.t(self.hinweis[0], **self.hinweis[1]) if self.hinweis else None
+        schreibe(self.bild, hinweis or self.t("frage"), BREITE // 2, 236,
+                 2 if hinweis else 3, ROT if hinweis else GRAU, mittig=True)
+        an = self.SPRACHKNOPF.collidepoint(pygame.mouse.get_pos())
+        kasten(self.bild, self.SPRACHKNOPF.move(PX, PX), SCHWARZ, SCHWARZ)
+        kasten(self.bild, self.SPRACHKNOPF, GELB if an else CREME)
+        schreibe(self.bild, self.sprache.upper(), self.SPRACHKNOPF.centerx, self.SPRACHKNOPF.y + 10, 3, KOHLE, mittig=True)
         for i, rect in enumerate(self.knoepfe()):
             if i == 3:
-                self.knopf(rect, zahl="4", waehler="KI: " + METHODEN[self.methode])
+                self.knopf(rect, zahl="4", waehler=self.t("ki") + ": " + self.name(METHODEN[self.methode]))
             else:
-                self.knopf(rect, ("LEICHT", "MITTEL", "SCHWER", "", "KI GEGEN KI")[i], zahl=str(i + 1))
-        self.fusszeile(("M: STUMM" if self.klang.an else "M: TON AN") + "    ESC: ENDE", HOEHE - 36)
+                text = self.t("duell") if i == 4 else self.name(("leicht", "mittel", "schwer")[i])
+                self.knopf(rect, text, zahl=str(i + 1))
+        self.fusszeile("   ".join((self.ton_text(), self.t("sprache"), self.t("esc_ende"))), HOEHE - 36)
+
+    def ton_text(self):
+        return self.t("stumm" if self.klang.an else "ton_an")
 
     def zeichne_duell(self):
         self.hintergrund()
-        schreibe(self.bild, "KI GEGEN KI", BREITE // 2 + 5, 85, 7, SCHWARZ, mittig=True)
-        schreibe(self.bild, "KI GEGEN KI", BREITE // 2, 80, 7, GELB, mittig=True)
-        schreibe(self.bild, "WER SPIELT GEGEN WEN?", BREITE // 2, 160, 3, GRAU, mittig=True)
+        schreibe(self.bild, self.t("duell"), BREITE // 2 + 5, 85, 7, SCHWARZ, mittig=True)
+        schreibe(self.bild, self.t("duell"), BREITE // 2, 80, 7, GELB, mittig=True)
+        schreibe(self.bild, self.t("duell_frage"), BREITE // 2, 160, 3, GRAU, mittig=True)
         for i, (seite, rect) in enumerate(self.DUELL.items()):
-            self.knopf(rect, waehler=ALLE[self.duell[i]])
+            self.knopf(rect, waehler=self.name(ALLE[self.duell[i]]))
             if seite == ER:
                 for dx, dy in ((-PX, 0), (PX, 0), (0, -PX), (0, PX)):
                     self.bild.blit(self.umriss, (rect.x + 10 + dx, rect.y + 7 + dy))
             self.bild.blit(self.steine[seite], (rect.x + 10, rect.y + 7))
         schreibe(self.bild, "VS", BREITE // 2, 302, 5, ROT, mittig=True)
-        self.knopf(self.DUELL_START, "START")
-        self.fusszeile("ENTER: START    ESC: ZURÜCK", HOEHE - 36)
+        self.knopf(self.DUELL_START, self.t("start"))
+        self.fusszeile(self.t("enter") + "    " + self.t("esc_zurueck"), HOEHE - 36)
 
     def fusszeile(self, text, y):
         schreibe(self.bild, text, BREITE // 2, y, 2, GRAU, mittig=True)
@@ -615,27 +683,29 @@ class Spiel:
             for dx, dy in ((-PX, 0), (PX, 0), (0, -PX), (0, PX)):
                 self.bild.blit(self.umriss, (x + 13 + dx, 24 + dy))
         self.bild.blit(self.steine[seite], (x + 13, 24))
-        schreibe(self.bild, name, x + 76, 28, 3, KOHLE)
-        schreibe(self.bild, f"HAND {hand} FELD {brett}", x + 76, 58, 2, KOHLE)
+        schreibe(self.bild, self.name(name), x + 71, 28, 3, KOHLE)
+        schreibe(self.bild, self.t("steine", hand=hand, brett=brett), x + 71, 58, 2, KOHLE)
 
     def meldung(self):
         ende = int(self.env.isFinished())
+        punkte = "." * (self.jetzt() // 300 % 4)
         if self.zuschauen():
-            namen = {DU: self.paarung[0], ER: self.paarung[1]}
+            farbe = self.t("schwarz" if (ende or self.env.isPlaying) == DU else "gelb")
             if ende and not self.animationen:
-                return "REMIS!" if ende == 2 else ("SCHWARZ: " if ende == DU else "GELB: ") + namen[ende] + " GEWINNT!"
-            return ("SCHWARZ" if self.env.isPlaying == DU else "GELB") + " IST DRAN" + "." * (self.jetzt() // 300 % 4)
+                name = self.name(self.paarung[0] if ende == DU else self.paarung[1])
+                return self.t("remis") if ende == 2 else self.t("gewinnt", farbe=farbe, name=name)
+            return self.t("ist_dran", farbe=self.t("schwarz" if self.env.isPlaying == DU else "gelb")) + punkte
         if ende and not self.animationen:
-            return {DU: "DU HAST GEWONNEN!", ER: "DU HAST VERLOREN!", 2: "REMIS!"}[ende]
+            return self.t({DU: "gewonnen", ER: "verloren", 2: "remis"}[ende])
         if ende or self.env.isPlaying == ER:
-            return "GEGNER IST DRAN" + "." * (self.jetzt() // 300 % 4)
+            return self.t("gegner_dran") + punkte
         if self.env.moveNeeded == 3:
-            return "MÜHLE! NIMM EINEN STEIN"
+            return self.t("nimm")
         if self.env.moveNeeded == 0:
-            return "SETZE EINEN STEIN"
+            return self.t("setze")
         if self.auswahl is not None:
-            return "WOHIN DAMIT?"
-        return "WÄHLE - DU DARFST SPRINGEN" if self.env.gamePhase[1] == 2 else "WÄHLE EINEN STEIN"
+            return self.t("wohin")
+        return self.t("springen" if self.env.gamePhase[1] == 2 else "waehle")
 
     def klammern(self, feld, farbe):
         """Vier blinkende Ecken um ein Feld."""
@@ -683,13 +753,17 @@ class Spiel:
         kasten(self.bild, (20, 630, 520, 72), SCHWARZ, CREME)
         fertig = env.isFinished() != 0 and not self.animationen
         schreibe(self.bild, self.meldung(), BREITE // 2, 648, 3, GELB if fertig else CREME, mittig=True)
-        stand = f"STAND {self.punkte[DU]}:{self.punkte[ER]}  " if sum(self.punkte.values()) or self.zuschauen() else ""
+        teile = [self.t("stand", a=self.punkte[DU], b=self.punkte[ER])] if sum(self.punkte.values()) or self.zuschauen() else []
+        esc = self.t("esc_zurueck" if self.zuschauen() else "esc_menue")
         if fertig:
-            fuss = stand + "LEERTASTE: NOCHMAL  ESC: " + ("ZURÜCK" if self.zuschauen() else "MENÜ")
+            teile += [self.t("nochmal"), esc]
         elif self.zuschauen():
-            fuss = stand + f"T: TEMPO {self.tempo}X  ESC: ZURÜCK"
+            teile += [self.t("tempo", t=self.tempo), esc]
         else:
-            fuss = stand + "ESC: MENÜ  " + ("M: STUMM" if self.klang.an else "M: TON AN")
+            teile += [esc, self.ton_text()]
+        fuss = "  ".join(teile)
+        if text_breite(fuss, 2) > 500:                         # z. B. bei Stand 10:10 auf Deutsch
+            fuss = " ".join(teile)
         self.fusszeile(fuss, 680)
 
     def schritt(self):
