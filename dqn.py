@@ -4,6 +4,7 @@ Automatisch steigern:  python dqn.py train --gegner kurs --spiele 10000
 Von Modell starten:    python dqn.py train --gegner kurs --spiele 10000 --start lauf3_gamma09.pt
 Fester Gegner:         python dqn.py train --gegner leicht --spiele 3000 --start lauf3_gamma09.pt
 Testen:                python dqn.py test
+Eigene Werte:          python dqn.py train --gamma 0.95 --lernrate 5e-4
 
 --weiter ist dasselbe wie --start dqn.pt. Ohne --start/--weiter fängt das Modell bei null an.
 Strg+C bricht das Training ab und speichert vorher. Alte Modelle und Logs werden nie überschrieben.
@@ -34,7 +35,8 @@ TARGET_ALLE = 1_000     # Target-Netz so oft aktualisieren (in Lernschritten)
 EPS_START, EPS_ENDE = 1.0, 0.05
 R_STEIN = 0.1           # kleine Belohnung pro Stein Vorsprung (Sieg = +1, Niederlage = -1)
 KURS_ZIEL = 70          # Kurs: ab so vielen Siegen in 100 Spielen wird der Gegner stärker
-MAX_AKTIONEN = 400      # danach zählt das Spiel als Remis
+MAX_AKTIONEN = 400
+STOPDATEI = None        # gibt es diese Datei, hört das Training nach dem aktuellen Spiel auf (für die Oberfläche)      # danach zählt das Spiel als Remis
 
 DATEI = "dqn.pt"
 N_ZUSTAND = 80
@@ -185,16 +187,20 @@ def train(gegner, spiele, start_datei):
     letzte, start = deque(maxlen=100), time.time()
     with open(f"log_{zeit}.csv", "w", newline="") as f:
         log = csv.writer(f)
-        log.writerow(["gegner", "spiel", "siege", "remis", "niederlagen", "epsilon"])
+        log.writerow(["gegner", "spiel", "siege", "remis", "niederlagen", "epsilon", "gamma", "lernrate"])
+        print(f"Einstellungen: gamma={GAMMA} lernrate={LERNRATE} spiele={spiele} gegner={gegner}", flush=True)
         try:
             for i in range(1, spiele + 1):
                 eps = max(EPS_ENDE, eps_start - (eps_start - EPS_ENDE) * i / eps_spiele)
                 letzte.append(trainingsspiel(lerner, npc, 1 if i % 2 else -1, eps))
+                if STOPDATEI and os.path.exists(STOPDATEI):           # die Oberfläche bittet ums Aufhören
+                    print("Gestoppt.", flush=True)
+                    break
                 if i % 100 == 0:
                     z = [letzte.count(1), letzte.count(0), letzte.count(-1)]
                     print(f"Spiel {i:5d}/{spiele} gegen {name} | letzte 100: {z[0]} Siege, {z[1]} Remis, "
                           f"{z[2]} Niederlagen | epsilon {eps:.2f} | {time.time() - start:.0f} s", flush=True)
-                    log.writerow([name, i, *z, round(eps, 3)])
+                    log.writerow([name, i, *z, round(eps, 3), GAMMA, LERNRATE])
                     f.flush()
                     torch.save(lerner.netz.state_dict(), DATEI)
                     if kurs and z[0] >= KURS_ZIEL and fehler >= 0:      # Stufe geschafft
@@ -229,7 +235,13 @@ if __name__ == "__main__":
     p.add_argument("--spiele", type=int, default=None)
     p.add_argument("--weiter", action="store_true", help="vorhandenes dqn.pt weitertrainieren")
     p.add_argument("--start", help="mit diesem Modell starten, z. B. lauf3_gamma09.pt")
+    p.add_argument("--gamma", type=float, help=f"Diskontfaktor (Standard {GAMMA})")
+    p.add_argument("--lernrate", type=float, help=f"Lernrate alpha (Standard {LERNRATE})")
+    p.add_argument("--stopdatei", help="aufhören, sobald es diese Datei gibt")
     x = p.parse_args()
+    GAMMA = x.gamma if x.gamma is not None else GAMMA
+    LERNRATE = x.lernrate if x.lernrate is not None else LERNRATE
+    STOPDATEI = x.stopdatei
     torch.set_num_threads(1)                    # bei so kleinem Netz schneller
     if x.modus == "train":
         train(x.gegner, x.spiele or 3000, x.start or (DATEI if x.weiter else None))

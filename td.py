@@ -8,6 +8,7 @@ Fester Gegner:    python td.py train --gegner mittel --spiele 3000 --weiter
 Gegen sich selbst: python td.py train --gegner selbst --spiele 10000 --weiter
 Testen:           python td.py test
 Gegen das DQN:    python td.py duell
+Eigene Werte:     python td.py train --lambda 0.5 --gamma 0.95 --lernrate 1e-3
 
 --weiter setzt td.pt fort, --start datei.pt ein anderes Modell. Strg+C bricht ab und speichert vorher.
 """
@@ -39,6 +40,7 @@ EPS_START, EPS_ENDE, EPS_SPIELE = 0.3, 0.05, 1250   # epsilon sinkt in den erste
 
 DATEI = "td.pt"
 N_EINGABE = 54
+STOPDATEI = None        # gibt es diese Datei, hört das Training nach dem aktuellen Spiel auf (für die Oberfläche)
 
 
 # ---------- Stellung -> Zahlen ----------
@@ -192,17 +194,23 @@ def train(gegner, spiele, start_datei):
     eps_start = 0.1 if start_datei else EPS_START
     with open(f"td_log_{zeit}.csv", "w", newline="") as f:
         log = csv.writer(f)
-        log.writerow(["gegner", "spiel", "siege", "remis", "niederlagen", "epsilon", "lernfehler"])
+        log.writerow(["gegner", "spiel", "siege", "remis", "niederlagen", "epsilon", "lernfehler", "lambda", "gamma",
+                      "lernrate"])
+        print(f"Einstellungen: lambda={LAMBDA} gamma={GAMMA} lernrate={LERNRATE} spiele={spiele} gegner={gegner}",
+              flush=True)
         try:
             for i in range(1, spiele + 1):
                 eps = max(EPS_ENDE, eps_start - (eps_start - EPS_ENDE) * i / EPS_SPIELE)
                 letzte.append(trainingsspiel(lerner, npc, 1 if i % 2 else -1, eps))
+                if STOPDATEI and os.path.exists(STOPDATEI):           # die Oberfläche bittet ums Aufhören
+                    print("Gestoppt.", flush=True)
+                    break
                 if i % 100 == 0:
                     z = [letzte.count(1), letzte.count(0), letzte.count(-1)]
                     fehler = np.mean(lerner.fehler) if lerner.fehler else 0
                     print(f"Spiel {i:5d}/{spiele} gegen {name} | letzte 100: {z[0]} Siege, {z[1]} Remis, {z[2]} "
                           f"Niederlagen | epsilon {eps:.2f} | Fehler {fehler:.3f} | {time.time() - start:.0f} s", flush=True)
-                    log.writerow([name, i, *z, round(eps, 3), round(float(fehler), 4)])
+                    log.writerow([name, i, *z, round(eps, 3), round(float(fehler), 4), LAMBDA, GAMMA, LERNRATE])
                     f.flush()
                     torch.save(lerner.netz.state_dict(), DATEI)
                     if kurs and z[0] >= KURS_ZIEL and stufe >= 0:       # Stufe geschafft
@@ -260,7 +268,15 @@ if __name__ == "__main__":
     p.add_argument("--spiele", type=int, default=None)
     p.add_argument("--weiter", action="store_true", help="vorhandenes td.pt weitertrainieren")
     p.add_argument("--start", help="mit diesem Modell starten")
+    p.add_argument("--lambda", dest="lam", type=float, help=f"0 = TD, 1 = Monte-Carlo (Standard {LAMBDA})")
+    p.add_argument("--gamma", type=float, help=f"Diskontfaktor (Standard {GAMMA})")
+    p.add_argument("--lernrate", type=float, help=f"Lernrate alpha (Standard {LERNRATE})")
+    p.add_argument("--stopdatei", help="aufhören, sobald es diese Datei gibt")
     a = p.parse_args()
+    LAMBDA = a.lam if a.lam is not None else LAMBDA
+    GAMMA = a.gamma if a.gamma is not None else GAMMA
+    LERNRATE = a.lernrate if a.lernrate is not None else LERNRATE
+    STOPDATEI = a.stopdatei
     torch.set_num_threads(1)
     if a.modus == "train":
         train(a.gegner, a.spiele or 10000, a.start or (DATEI if a.weiter else None))

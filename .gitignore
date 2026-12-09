@@ -9,3 +9,6 @@ Graphics_alt.py
 
 !td.pt
 td_log_*.csv
+
+einstellungen.json
+stop_training.txt
