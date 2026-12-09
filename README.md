@@ -3,9 +3,11 @@
 This is a school project that aims to learn the game of Mill, also known as Nine Mens Morris, with the AlphaZero
 algorithm. It has been parallelized with multiprocessing and uses keras and TensorFlow for the Neural Networks.
 
-![The GUI](GUI_mühle.png)
-![The GUI](GUI_mühle_3.png)
-![The GUI](GUI_mühle_2.png)
+<p align="center">
+  <img src="GUI_mühle.png" width="260" alt="Screenshot 1">
+  <img src="GUI_mühle_3.png" width="260" alt="Screenshot 2">
+  <img src="GUI_mühle_2.png" width="260" alt="Screenshot 3">
+</p>
 
 ## Table of Contents
 
