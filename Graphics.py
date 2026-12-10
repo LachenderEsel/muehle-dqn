@@ -3,10 +3,13 @@
 """Mühle im 8-Bit-Stil. Start:  python Graphics.py   (braucht: pip install pygame)
 
 Hauptmenü: Spielen, eine KI trainieren, KI gegen KI zuschauen, Einstellungen (Sprache, Farbschema, Ton).
+Nach dem Training: testen und die Lernkurve ansehen (auch für ältere Läufe, als PNG speicherbar).
 Tasten: Zahlen und Pfeile im Menü, Enter bestätigen, Leertaste nochmal, T Tempo, M Ton, L Sprache, Esc zurück.
 
 Neue Methode einbauen: unten bei METHODEN eintragen, in Spiel.lade() laden und bei TRAIN_WERTE Standardwerte setzen.
 """
+import csv
+import glob
 import json
 import math
 import os
@@ -148,7 +151,7 @@ TEXTE = {
     "neu": ("NEU", "NEW", "NUEVO"),
     "weiter": ("WEITER", "CONTINUE", "CONTINUAR"),
     "kein_modell": ("NOCH KEIN {m}.PT - WÄHLE NEU", "NO {m}.PT YET - CHOOSE NEW", "AÚN NO HAY {m}.PT - ELIGE NUEVO"),
-    "train_start": ("TRAINING STARTEN", "START TRAINING", "EMPEZAR"),
+    "train_start": ("STARTEN", "START", "EMPEZAR"),
     # Training: läuft
     "titel_lauf": ("TRAINING {m}", "TRAINING {m}", "ENTRENANDO {m}"),
     "titel_test": ("TEST {m}", "TEST {m}", "PRUEBA {m}"),
@@ -165,13 +168,22 @@ TEXTE = {
     "fertig": ("FERTIG - GESPEICHERT ALS {d}", "DONE - SAVED AS {d}", "LISTO - GUARDADO COMO {d}"),
     "gestoppt": ("GESTOPPT - GESPEICHERT ALS {d}", "STOPPED - SAVED AS {d}", "PARADO - GUARDADO COMO {d}"),
     "abbruch": ("FEHLER: {z}", "ERROR: {z}", "ERROR: {z}"),
-    "neues_training": ("NEUES TRAINING", "NEW TRAINING", "NUEVO"),
+    "neues_training": ("NEUER LAUF", "NEW RUN", "NUEVO"),
+    "plot": ("KURVE", "PLOT", "GRÁFICA"),
     "testen": ("TESTEN", "TEST", "PROBAR"),
     "testet": ("100 SPIELE GEGEN JEDEN NPC...", "100 GAMES AGAINST EACH NPC...", "100 PARTIDAS CONTRA CADA NPC..."),
     "test_fertig": ("TEST FERTIG", "TEST DONE", "PRUEBA TERMINADA"),
     "spalten": (("SIEGE", "REMIS", "NIEDERL."), ("WINS", "DRAWS", "LOSSES"), ("VICT.", "EMP.", "DERR.")),
     "laeuft_weiter": ("ESC: ZURÜCK - TRAINING LÄUFT WEITER", "ESC: BACK - TRAINING KEEPS RUNNING",
                       "ESC: ATRÁS - SIGUE ENTRENANDO"),
+    # Lernkurve
+    "titel_plot": ("LERNKURVE", "LEARNING CURVE", "CURVA DE APRENDIZAJE"),
+    "zeile_log": ("LAUF", "RUN", "ENTRENAMIENTO"),
+    "keine_logs": ("NOCH KEINE TRAININGSDATEN", "NO TRAINING DATA YET", "AÚN NO HAY DATOS"),
+    "spiele_gesamt": ("{n} SPIELE", "{n} GAMES", "{n} PARTIDAS"),
+    "png": ("ALS PNG SPEICHERN", "SAVE PNG", "GUARDAR PNG"),
+    "gespeichert": ("GESPEICHERT ALS {d}", "SAVED AS {d}", "GUARDADO COMO {d}"),
+    "plot_hilfe": ("FARBIGE STREIFEN = KURSSTUFEN", "SHADED STRIPES = COURSE STAGES", "FRANJAS = ETAPAS DEL CURSO"),
     # Einstellungen
     "zeile_sprache": ("SPRACHE", "LANGUAGE", "IDIOMA"),
     "zeile_thema": ("FARBEN", "THEME", "TEMA"),
@@ -439,6 +451,7 @@ class Training:
     So bleibt das Spiel flüssig, und das Training läuft genau wie im Terminal."""
     ZEILE = re.compile(r"Spiel\s+(\d+)/(\d+) gegen (\w+) \| letzte 100: (\d+) Siege, (\d+) Remis, (\d+) Nied")
     TEST = re.compile(r"gegen (\w+)\s*: (\d+) Siege, (\d+) Remis, (\d+) Nied")
+    LOG = re.compile(r"Log: (\S+\.csv)")
 
     def __init__(self):
         self.prozess = None
@@ -451,7 +464,7 @@ class Training:
         self.methode, self.art, self.start = methode, art, time.time()
         self.punkte, self.test, self.gesamt, self.ausgabe = [], [], 0, deque(maxlen=20)
         self.fertig = self.gestoppt = self.stoppt = False
-        self.rueckgabe, self.nachrichten, self.ende = None, queue.Queue(), None
+        self.rueckgabe, self.nachrichten, self.ende, self.logdatei = None, queue.Queue(), None, None
         umgebung = dict(os.environ, PYTHONIOENCODING="utf-8")
         extra = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         self.prozess = subprocess.Popen([sys.executable, "-u", f"{methode}.py", art, *argumente],
@@ -488,6 +501,8 @@ class Training:
                 self.punkte.append((int(spiel), gegner, int(s), int(r), int(n)))
             elif (m := self.TEST.search(zeile)):
                 self.test.append((m[1], int(m[2]), int(m[3]), int(m[4])))
+            elif (m := self.LOG.search(zeile)):
+                self.logdatei = m[1]
             elif zeile.startswith("Gestoppt"):
                 self.gestoppt = True
 
@@ -524,7 +539,9 @@ class Spiel:
     TRAIN_Y = [118 + i * 60 for i in range(len(TRAIN_ZEILEN))]
     EINST_ZEILEN, EINST_Y = ["sprache", "thema", "ton"], [200, 290, 380]
     START_KNOPF = pygame.Rect(110, 585, 340, 64)
-    LINKS_KNOPF, RECHTS_KNOPF = pygame.Rect(30, 585, 240, 64), pygame.Rect(290, 585, 240, 64)
+    KNOPFREIHEN = {1: [START_KNOPF],
+                   2: [pygame.Rect(30, 585, 240, 64), pygame.Rect(290, 585, 240, 64)],
+                   3: [pygame.Rect(30, 585, 160, 64), pygame.Rect(200, 585, 160, 64), pygame.Rect(370, 585, 160, 64)]}
 
     def __init__(self):
         pygame.init()
@@ -542,6 +559,8 @@ class Spiel:
         self.animationen, self.anim_start = [], None
         self.trainer, self.train_ansicht, self.zeile_train, self.zeile_einst = Training(), "einstellen", 0, 0
         self.train = {"methode": "td", **{m: dict(TRAIN_STANDARD[m]) for m in METHODEN}}
+        self.plot_datei, self.plot_zurueck, self.plot_meldung = None, "einstellen", None
+        self.log_cache, self.log_zeit, self.log_daten = [], 0.0, {}
 
     # ----- Sprache und Einstellungen -----
     def t(self, schluessel, **werte):
@@ -834,9 +853,124 @@ class Spiel:
         self.train_ansicht, self.hinweis = "lauf", None
         self.klang.spiele("start")
 
-    def test_starten(self):
-        self.trainer.starte(self.trainer.methode, "test", [])
+    def test_starten(self, methode=None):
+        self.trainer.starte(methode or self.trainer.methode, "test", [])
+        self.train_ansicht, self.hinweis = "lauf", None
         self.klang.spiele("start")
+
+    # ----- Lernkurven aus den Logdateien -----
+    def logs(self):
+        """Alle Trainings-Logs im Ordner, neueste zuerst (wird höchstens einmal pro Sekunde neu gesucht)."""
+        if time.time() - self.log_zeit > 1:
+            gefunden = []
+            for datei in glob.glob("*.csv"):
+                try:
+                    with open(datei, encoding="utf-8", errors="replace") as f:
+                        if f.readline().startswith("gegner,spiel,siege"):
+                            gefunden.append((os.path.getmtime(datei), datei))
+                except OSError:
+                    continue
+            self.log_cache, self.log_zeit = [d for _, d in sorted(gefunden, reverse=True)], time.time()
+        return self.log_cache
+
+    @staticmethod
+    def log_methode(datei):
+        return "td" if datei.startswith("td_") else "dqn" if datei.startswith("log_") else None
+
+    def log_name(self, datei):
+        m = re.match(r"(td_)?log_\d\d(\d\d)(\d\d)(\d\d)_(\d\d)(\d\d)\d\d\.csv$", datei)
+        if m:
+            return f"{'TD' if m[1] else 'DQN'} {m[4]}.{m[3]}.{m[2]} {m[5]}:{m[6]}"
+        return os.path.splitext(datei)[0]
+
+    def lade_log(self, datei):
+        """Liest ein Log: (x, gegner, siege, remis, niederlagen) pro 100 Spiele, dazu die Lernparameter."""
+        try:
+            stempel = os.path.getmtime(datei)
+            if datei in self.log_daten and self.log_daten[datei][0] == stempel:
+                return self.log_daten[datei][1]
+            with open(datei, encoding="utf-8", errors="replace", newline="") as f:
+                zeilen = list(csv.DictReader(f))
+        except OSError:
+            return [], {}
+        punkte, versatz, letztes, x = [], 0, 0, 0
+        for z in zeilen:
+            try:
+                spiel = int(z["spiel"])
+                werte = int(z["siege"]), int(z["remis"]), int(z["niederlagen"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if spiel <= letztes:                               # mehrere Läufe in einer Datei (--weiter)
+                versatz = x
+            x, letztes = versatz + spiel, spiel
+            punkte.append((x, z.get("gegner") or "?", *werte))
+        params = {k: zeilen[-1][k] for k in ("lambda", "gamma", "lernrate") if zeilen and zeilen[-1].get(k)}
+        self.log_daten[datei] = (stempel, (punkte, params))
+        return punkte, params
+
+    def plot_oeffnen(self, datei=None):
+        logs = self.logs()
+        if not logs:
+            self.klang.spiele("fehler")
+            return
+        if datei not in logs:                                  # sonst den neuesten Lauf der gewählten Methode
+            datei = next((d for d in logs if self.log_methode(d) == self.train["methode"]), logs[0])
+        self.plot_datei, self.plot_zurueck, self.plot_meldung = datei, self.train_ansicht, None
+        self.train_ansicht = "plot"
+        self.klang.spiele("waehlen")
+
+    def log_wechseln(self, _zeile, richtung):
+        logs = self.logs()
+        if logs:
+            i = logs.index(self.plot_datei) if self.plot_datei in logs else 0
+            self.plot_datei, self.plot_meldung = logs[(i + richtung) % len(logs)], None
+            self.klang.spiele("waehlen")
+
+    def plot_speichern(self):
+        """Speichert nur die Grafik (Kurve, Parameter, Legende) auf hellem Grund, doppelt so groß, z. B. für die Hausarbeit."""
+        punkte, params = self.lade_log(self.plot_datei)
+        flaeche, bildschirm = pygame.Surface((520, 420)), self.bild
+        self.bild = flaeche                                    # alle Zeichenfunktionen malen jetzt auf die Grafik
+        flaeche.fill(CREME)
+        schreibe(flaeche, self.plot_info(punkte, params), 260, 14, 2, KOHLE, mittig=True)
+        self.zeichne_linien(pygame.Rect(10, 40, 500, 330), punkte, schatten=False)
+        self.zeichne_legende(388, KOHLE)
+        self.bild = bildschirm
+        name = "kurve_" + os.path.splitext(self.plot_datei)[0] + ".png"
+        pygame.image.save(pygame.transform.scale(flaeche, (1040, 840)), name)
+        self.plot_meldung = name
+        print("Lernkurve gespeichert:", name)
+        self.klang.spiele("setzen")
+
+    def train_knoepfe(self):
+        """Welche Knöpfe unten auf dem Trainingsbildschirm gerade passen: Liste aus (Aktion, Rechteck)."""
+        if self.train_ansicht == "einstellen":
+            m = self.train["methode"]
+            aktionen = ["train_start"] + (["testen"] if os.path.exists(f"{m}.pt") else []) \
+                + (["plot"] if self.logs() else [])
+        elif self.train_ansicht == "plot":
+            aktionen = ["png"] if self.logs() else []
+        elif self.trainer.laeuft():
+            aktionen = ["stopp"]
+        else:
+            aktionen = ["neues_training", "testen"] + (["plot"] if self.logs() else [])
+        return list(zip(aktionen, self.KNOPFREIHEN.get(len(aktionen), [])))
+
+    def train_aktion(self, aktion):
+        if aktion == "train_start":
+            self.training_starten()
+        elif aktion == "testen":
+            self.test_starten(self.train["methode"] if self.train_ansicht == "einstellen" else None)
+        elif aktion == "plot":
+            self.plot_oeffnen(self.trainer.logdatei if self.train_ansicht == "lauf" else None)
+        elif aktion == "stopp":
+            self.trainer.stop()
+            self.klang.spiele("waehlen")
+        elif aktion == "neues_training":
+            self.trainer.art, self.train_ansicht = None, "einstellen"
+            self.klang.spiele("waehlen")
+        elif aktion == "png":
+            self.plot_speichern()
 
     # ----- Eingaben -----
     def feld_unter(self, pos):
@@ -907,6 +1041,8 @@ class Spiel:
             self.sprache_wechseln()
         elif e.key == pygame.K_m:
             self.ton_wechseln()
+        elif e.key == pygame.K_ESCAPE and self.szene == "training" and self.train_ansicht == "plot":
+            self.train_ansicht = self.plot_zurueck
         elif e.key == pygame.K_ESCAPE:
             if self.szene == "haupt":
                 self.laeuft = False
@@ -923,6 +1059,9 @@ class Spiel:
                 self.training_starten()
             else:
                 self.zeile_train = self.zeilen_taste(e, TRAIN_ZEILEN, self.zeile_train, self.aendern)
+        elif self.szene == "training" and self.train_ansicht == "plot":
+            if e.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                self.log_wechseln(None, 1 if e.key == pygame.K_RIGHT else -1)
         elif self.szene == "einstellungen":
             self.zeile_einst = self.zeilen_taste(e, self.EINST_ZEILEN, self.zeile_einst, self.einstellung_aendern)
         elif self.szene == "duell":
@@ -962,21 +1101,17 @@ class Spiel:
                         self.blaettern(1)
                     else:
                         self.gegner_wahl(i)
-        elif self.szene == "training" and self.train_ansicht == "einstellen":
-            i = self.zeilen_klick(pos, TRAIN_ZEILEN, self.TRAIN_Y, self.aendern)
-            if i is not None:
-                self.zeile_train = i
-            elif self.START_KNOPF.collidepoint(pos):
-                self.training_starten()
         elif self.szene == "training":
-            if self.trainer.laeuft() and self.START_KNOPF.collidepoint(pos):
-                self.trainer.stop()
-                self.klang.spiele("waehlen")
-            elif not self.trainer.laeuft() and self.LINKS_KNOPF.collidepoint(pos):
-                self.trainer.art, self.train_ansicht = None, "einstellen"
-                self.klang.spiele("waehlen")
-            elif not self.trainer.laeuft() and self.RECHTS_KNOPF.collidepoint(pos):
-                self.test_starten()
+            if self.train_ansicht == "einstellen":
+                i = self.zeilen_klick(pos, TRAIN_ZEILEN, self.TRAIN_Y, self.aendern)
+                if i is not None:
+                    self.zeile_train = i
+            elif self.train_ansicht == "plot":
+                self.zeilen_klick(pos, ["log"], [self.PLOT_Y], self.log_wechseln)
+            for aktion, rect in self.train_knoepfe():
+                if rect.collidepoint(pos):
+                    self.train_aktion(aktion)
+                    break
         elif self.szene == "einstellungen":
             i = self.zeilen_klick(pos, self.EINST_ZEILEN, self.EINST_Y, self.einstellung_aendern)
             if i is not None:
@@ -1135,10 +1270,13 @@ class Spiel:
 
     def zeichne_training(self):
         self.hintergrund()
-        if self.train_ansicht == "einstellen":
-            self.zeichne_training_einstellen()
-        else:
-            self.zeichne_training_lauf()
+        {"einstellen": self.zeichne_training_einstellen, "lauf": self.zeichne_training_lauf,
+         "plot": self.zeichne_plot}[self.train_ansicht]()
+        knoepfe = self.train_knoepfe()
+        if knoepfe:
+            px = self.gleiche_groesse([self.t(a) for a, _ in knoepfe], knoepfe[-1][1])
+            for aktion, rect in knoepfe:
+                self.knopf(rect, self.t(aktion), px=px)
 
     def zeichne_training_einstellen(self):
         self.ueberschrift(self.t("trainieren"), 30, 6)
@@ -1152,7 +1290,6 @@ class Spiel:
             zeile = TRAIN_ZEILEN[self.zeile_train]
             hilfe = self.t("nur_td") if self.wert(zeile) is None else self.t("hilfe_" + zeile, m=m)
             schreibe(self.bild, hilfe, BREITE // 2, 548, 2, GRAU, mittig=True)
-        self.knopf(self.START_KNOPF, self.t("train_start"))
         self.fusszeile("  ".join((self.t("pfeile"), self.t("enter"), self.t("esc_zurueck"))))
 
     def zeichne_training_lauf(self):
@@ -1197,15 +1334,99 @@ class Spiel:
             else:
                 status, farbe = self.t("test_fertig"), GELB
             schreibe(self.bild, status, BREITE // 2, 548, 2, farbe, mittig=True)
-            px = self.gleiche_groesse([self.t("neues_training"), self.t("testen")], self.LINKS_KNOPF)
-            self.knopf(self.LINKS_KNOPF, self.t("neues_training"), px=px)
-            self.knopf(self.RECHTS_KNOPF, self.t("testen"), px=px)
             self.fusszeile(self.t("esc_zurueck"))
         else:
             if tr.stoppt:
                 schreibe(self.bild, self.t("stoppt"), BREITE // 2, 548, 2, GELB, mittig=True)
-            self.knopf(self.START_KNOPF, self.t("stopp"))
             self.fusszeile(self.t("laeuft_weiter") if tr.art == "train" else self.t("esc_zurueck"))
+
+    PLOT_Y = 100
+
+    def zeichne_plot(self):
+        self.ueberschrift(self.t("titel_plot"), 30, 6)
+        logs = self.logs()
+        if not logs:
+            schreibe(self.bild, self.t("keine_logs"), BREITE // 2, 300, 3, GRAU, mittig=True)
+            self.fusszeile(self.t("esc_zurueck"))
+            return
+        if self.plot_datei not in logs:
+            self.plot_datei = logs[0]
+        punkte, params = self.lade_log(self.plot_datei)
+        self.zeichne_zeile(self.PLOT_Y, self.t("zeile_log"), self.log_name(self.plot_datei), True)
+        schreibe(self.bild, self.plot_info(punkte, params), BREITE // 2, 165, 2, GRAU, mittig=True)
+        self.zeichne_linien(pygame.Rect(30, 190, 500, 320), punkte)
+        self.zeichne_legende(528, CREME)
+        if self.plot_meldung:
+            schreibe(self.bild, self.t("gespeichert", d=self.plot_meldung), BREITE // 2, 558, 2, GELB, mittig=True)
+        elif len({p[1] for p in punkte}) > 1:
+            schreibe(self.bild, self.t("plot_hilfe"), BREITE // 2, 558, 2, GRAU, mittig=True)
+        self.fusszeile(self.t("pfeile") + "    " + self.t("esc_zurueck"))
+
+    def plot_info(self, punkte, params):
+        info = [f"{name} {params[k]}" for k, name in (("lambda", "LAMBDA"), ("gamma", "GAMMA"),
+                                                      ("lernrate", self.t("zeile_alpha"))) if k in params]
+        return "  ".join(info) or self.t("spiele_gesamt", n=punkte[-1][0] if punkte else 0)   # alte Logs: ohne Parameter
+
+    def zeichne_legende(self, y, textfarbe):
+        eintraege = list(zip((GRUEN, GRAU, ROT), self.t("spalten")))
+        breite = sum(text_breite(t, 2) + 40 for _, t in eintraege) - 20
+        x = self.bild.get_width() // 2 - breite // 2
+        for farbe, text in eintraege:
+            pygame.draw.rect(self.bild, farbe, (x, y, 15, 15))
+            schreibe(self.bild, text, x + 22, y + 1, 2, textfarbe)
+            x += text_breite(text, 2) + 40
+
+    def pixel_linie(self, a, b, farbe):
+        """Linie aus 5x5-Pixeln, damit sie zum 8-Bit-Stil passt"""
+        (xa, ya), (xb, yb) = a, b
+        schritte = int(max(abs(xb - xa), abs(yb - ya)) // PX) or 1
+        for k in range(schritte + 1):
+            pygame.draw.rect(self.bild, farbe, (einrasten(xa + (xb - xa) * k / schritte),
+                                                einrasten(ya + (yb - ya) * k / schritte), PX, PX))
+
+    def zeichne_linien(self, rect, punkte, schatten=True):
+        """Siege, Remis und Niederlagen pro 100 Spiele über den ganzen Lauf. Graue Streifen = Kursstufen."""
+        if schatten:
+            kasten(self.bild, rect.move(PX, PX), SCHWARZ, SCHWARZ)
+        kasten(self.bild, rect, CREME)
+        x0, x1, y0, y1 = rect.x + 55, rect.right - 20, rect.y + 30, rect.bottom - 35
+        if not punkte:
+            return
+        xmax = punkte[-1][0]
+        xpos = lambda spiel: x0 + (x1 - x0) * spiel / xmax       # noqa: E731
+        ypos = lambda wert: y1 - (y1 - y0) * wert / 100          # noqa: E731
+        # Kursstufen als Streifen, darüber der Name der Stufe
+        stufen, anfang = [], 0
+        for i, p in enumerate(punkte):
+            if i + 1 == len(punkte) or punkte[i + 1][1] != p[1]:
+                stufen.append((anfang, p[0], p[1]))
+                anfang = p[0]
+        if len(stufen) > 1:
+            for k, (a, b, gegner) in enumerate(stufen):
+                xa, xb = einrasten(xpos(a)), einrasten(xpos(b))
+                if k % 2:
+                    pygame.draw.rect(self.bild, GRAU_HELL, (xa, y0, xb - xa, y1 - y0))
+                text = gegner[6:] + "%" if gegner.startswith("fehler") else self.name(gegner)
+                if text_breite(text, 2) <= xb - xa - 4:
+                    schreibe(self.bild, text, (xa + xb) // 2, rect.y + 10, 2, KOHLE, mittig=True)
+        for wert in (0, 50, 100):
+            y = einrasten(ypos(wert))
+            schreibe(self.bild, str(wert), x0 - 10, y - 7, 2, KOHLE, rechts=True)
+            if wert:
+                for x in range(x0, x1, 4 * PX):
+                    pygame.draw.rect(self.bild, KOHLE if wert == 50 else GRAU, (x, y, PX, PX))
+        pygame.draw.rect(self.bild, KOHLE, (x0, einrasten(y1), x1 - x0, PX))
+        # zu viele Punkte für die Breite? dann jeweils mehrere zusammenfassen (glättet auch etwas)
+        gruppe = max(1, math.ceil(len(punkte) / ((x1 - x0) // (2 * PX))))
+        gruppen = [punkte[i:i + gruppe] for i in range(0, len(punkte), gruppe)]
+        for spalte, farbe in ((4, ROT), (3, GRAU), (2, GRUEN)):        # Siege zuletzt, also obenauf
+            linie = [(xpos(g[-1][0]), ypos(sum(p[spalte] for p in g) / len(g))) for g in gruppen]
+            if len(linie) == 1:
+                linie.append(linie[0])
+            for a, b in zip(linie, linie[1:]):
+                self.pixel_linie(a, b, farbe)
+        schreibe(self.bild, "0", x0, y1 + 12, 2, KOHLE)
+        schreibe(self.bild, str(xmax), x1, y1 + 12, 2, KOHLE, rechts=True)
 
     def zeichne_kurve(self, rect, punkte):
         """Balken: Siege pro 100 Spiele. Neue Farbe = neuer Gegner. Gestrichelt: Ziel für die nächste Kursstufe."""
