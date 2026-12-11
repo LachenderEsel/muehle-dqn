@@ -10,23 +10,21 @@ Testen:           python td.py test
 Gegen das DQN:    python td.py duell
 Eigene Werte:     python td.py train --lambda 0.5 --gamma 0.95 --lernrate 1e-3
 
---weiter setzt td.pt fort, --start datei.pt ein anderes Modell. Strg+C bricht ab und speichert vorher.
+Ohne Symmetrie:   python td.py train --ohne-symmetrie                (zum Vergleich: lernt nur aus echten Stellungen)
+
+--weiter setzt td.pt fort (auch den Kurs), --start datei.pt ein anderes Modell. Strg+C bricht ab und speichert vorher.
+Kurs und Rotation sind dieselben wie beim DQN (siehe gemeinsam.py).
 """
-import argparse
-import csv
-import os
 import random
-import shutil
-import time
 from collections import deque
 
 import numpy as np
 import torch
 import torch.nn as nn
 
-from dqn import KURS_ZIEL, MAX_AKTIONEN, DQNPlayer, ergebnis, kurs_gegner
-from MillEnv import MillEnv
-from npcs import NEIGHBORS, NPC, do, full_moves, make_npc, repeats, undo
+import gemeinsam
+from gemeinsam import ergebnis, lade, spiele_partie
+from npcs import NEIGHBORS, NPC, do, full_moves, repeats, undo
 
 # ---------- Hyperparameter: hier kannst du experimentieren ----------
 LAMBDA = 0.8            # 0 = reines TD (lernt aus eigenen Schätzungen), 1 = Monte-Carlo (lernt nur vom Spielausgang)
@@ -37,10 +35,11 @@ BUFFER = 20_000         # so viele Stellungen merken
 START = 1_000           # erst so viele Stellungen sammeln, dann lernen
 LERNSCHRITTE = 6        # so oft lernen nach jedem Spiel
 EPS_START, EPS_ENDE, EPS_SPIELE = 0.3, 0.05, 1250   # epsilon sinkt in den ersten EPS_SPIELE Spielen
+SYMMETRIE = True        # jede gelernte Stellung zufällig drehen/spiegeln (16 gleichwertige Bretter)
 
+METHODE = "td"
 DATEI = "td.pt"
 N_EINGABE = 54
-STOPDATEI = None        # gibt es diese Datei, hört das Training nach dem aktuellen Spiel auf (für die Oberfläche)
 
 
 # ---------- Stellung -> Zahlen ----------
@@ -98,7 +97,7 @@ class TDPlayer(NPC):
         super().__init__()
         if netz is None:
             netz = neues_netz()
-            netz.load_state_dict(torch.load(DATEI))
+            netz.load_state_dict(lade(DATEI)[0])
         self.netz, self.eps, self.verlauf = netz, eps, []
 
     def choose(self, b, side, hand, hand_opp, fly, seen):
@@ -140,6 +139,9 @@ class Lerner:
         self.opt = torch.optim.Adam(self.netz.parameters(), lr=LERNRATE)
         self.buffer, self.fehler = deque(maxlen=BUFFER), deque(maxlen=500)
 
+    def lade(self, gewichte):
+        self.netz.load_state_dict(gewichte)
+
     def merke(self, verlauf, ausgang):
         if verlauf:
             x, werte, zufall = zip(*verlauf)
@@ -147,24 +149,15 @@ class Lerner:
 
     def lerne(self):
         x, g = (np.array(a, dtype=np.float32) for a in zip(*random.sample(self.buffer, BATCH)))
-        perm = SYM[np.random.randint(16, size=BATCH)]          # jede Stellung zufällig drehen/spiegeln
-        x[:, :24], x[:, 24:48] = np.take_along_axis(x[:, :24], perm, 1), np.take_along_axis(x[:, 24:48], perm, 1)
+        if SYMMETRIE:
+            perm = SYM[np.random.randint(16, size=BATCH)]      # jede Stellung zufällig drehen/spiegeln
+            x[:, :24], x[:, 24:48] = np.take_along_axis(x[:, :24], perm, 1), np.take_along_axis(x[:, 24:48], perm, 1)
         v = self.netz(torch.from_numpy(x))[:, 0]
         fehler = nn.functional.mse_loss(v, torch.from_numpy(g))     # V(s) in Richtung Lernziel schieben
         self.opt.zero_grad()
         fehler.backward()
         self.opt.step()
         self.fehler.append(fehler.item())
-
-
-def spiele_partie(spieler):
-    """spieler = {1: ..., -1: ...}"""
-    env = MillEnv()
-    for _ in range(MAX_AKTIONEN):
-        if env.isFinished() != 0:
-            break
-        env.makeMove(spieler[env.isPlaying].act(env))
-    return env
 
 
 def trainingsspiel(lerner, gegner, farbe, eps):
@@ -180,49 +173,23 @@ def trainingsspiel(lerner, gegner, farbe, eps):
     return ergebnis(env, farbe)
 
 
-def train(gegner, spiele, start_datei):
-    lerner, kurs, stufe = Lerner(), gegner == "kurs", 100
-    name, npc = kurs_gegner(stufe) if kurs else (gegner, None if gegner == "selbst" else make_npc(gegner))
-    if start_datei:
-        lerner.netz.load_state_dict(torch.load(start_datei))
-    print("Starte mit", f"dem Modell {start_datei}" if start_datei else "einem NEUEN, untrainierten Modell")
-    zeit = time.strftime("%Y%m%d_%H%M%S")
-    if os.path.exists(DATEI):
-        shutil.copy(DATEI, f"td_alt_{zeit}.pt")
-        print(f"Bisheriges {DATEI} gesichert als td_alt_{zeit}.pt")
-    letzte, start = deque(maxlen=100), time.time()
-    eps_start = 0.1 if start_datei else EPS_START
-    with open(f"td_log_{zeit}.csv", "w", newline="") as f:
-        log = csv.writer(f)
-        log.writerow(["gegner", "spiel", "siege", "remis", "niederlagen", "epsilon", "lernfehler", "lambda", "gamma",
-                      "lernrate"])
-        print(f"Einstellungen: lambda={LAMBDA} gamma={GAMMA} lernrate={LERNRATE} spiele={spiele} gegner={gegner}",
-              flush=True)
-        try:
-            for i in range(1, spiele + 1):
-                eps = max(EPS_ENDE, eps_start - (eps_start - EPS_ENDE) * i / EPS_SPIELE)
-                letzte.append(trainingsspiel(lerner, npc, 1 if i % 2 else -1, eps))
-                if STOPDATEI and os.path.exists(STOPDATEI):           # die Oberfläche bittet ums Aufhören
-                    print("Gestoppt.", flush=True)
-                    break
-                if i % 100 == 0:
-                    z = [letzte.count(1), letzte.count(0), letzte.count(-1)]
-                    fehler = np.mean(lerner.fehler) if lerner.fehler else 0
-                    print(f"Spiel {i:5d}/{spiele} gegen {name} | letzte 100: {z[0]} Siege, {z[1]} Remis, {z[2]} "
-                          f"Niederlagen | epsilon {eps:.2f} | Fehler {fehler:.3f} | {time.time() - start:.0f} s", flush=True)
-                    log.writerow([name, i, *z, round(eps, 3), round(float(fehler), 4), LAMBDA, GAMMA, LERNRATE])
-                    f.flush()
-                    torch.save(lerner.netz.state_dict(), DATEI)
-                    if kurs and z[0] >= KURS_ZIEL and stufe >= 0:       # Stufe geschafft
-                        torch.save(lerner.netz.state_dict(), f"td_kurs_{zeit}_{name}.pt")
-                        stufe -= 10
-                        name, npc = kurs_gegner(stufe)
-                        letzte.clear()
-                        print(f"   >>> Stufe geschafft! Naechster Gegner: {name}", flush=True)
-        except KeyboardInterrupt:
-            print("Abgebrochen.")
-    torch.save(lerner.netz.state_dict(), DATEI)
-    print("Modell gespeichert:", DATEI, "| Log:", f"td_log_{zeit}.csv")
+def lade_spieler(datei=DATEI):
+    netz = neues_netz()
+    netz.load_state_dict(lade(datei)[0])
+    return TDPlayer(netz)
+
+
+def train(gegner, spiele, start_datei, stopdatei=None, stufe=None):
+    lerner = Lerner()
+
+    def lernfehler():
+        f = float(np.mean(lerner.fehler)) if lerner.fehler else 0.0
+        return f" | Fehler {f:.3f}", [round(f, 4)]
+
+    eps = (0.1 if start_datei else EPS_START, EPS_ENDE, EPS_SPIELE)
+    params = {"lambda": LAMBDA, "gamma": GAMMA, "lernrate": LERNRATE, "symmetrie": int(SYMMETRIE)}
+    gemeinsam.trainieren(METHODE, lerner, trainingsspiel, gegner, spiele, start_datei, eps, params, stopdatei,
+                         (["lernfehler"], lernfehler), stufe)
 
 
 def zaehle(name, e):
@@ -230,13 +197,7 @@ def zaehle(name, e):
 
 
 def test(spiele):
-    td = TDPlayer()
-    for gegner in ["zufall", "leicht", "mittel", "schwer"]:
-        e = []
-        for i in range(spiele):
-            farbe = 1 if i % 2 else -1
-            e.append(ergebnis(spiele_partie({farbe: td, -farbe: make_npc(gegner)}), farbe))
-        zaehle(gegner, e)
+    gemeinsam.teste(TDPlayer(), spiele)
 
 
 class ZufallsStart:
@@ -253,6 +214,7 @@ class ZufallsStart:
 
 
 def duell(spiele):
+    from dqn import DQNPlayer
     td, dqn, e = TDPlayer(), DQNPlayer(), []
     for i in range(spiele):
         farbe = 1 if i % 2 else -1
@@ -262,24 +224,17 @@ def duell(spiele):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser()
-    p.add_argument("modus", choices=["train", "test", "duell"])
-    p.add_argument("--gegner", default="kurs", choices=["kurs", "selbst", "zufall", "leicht", "mittel", "schwer"])
-    p.add_argument("--spiele", type=int, default=None)
-    p.add_argument("--weiter", action="store_true", help="vorhandenes td.pt weitertrainieren")
-    p.add_argument("--start", help="mit diesem Modell starten")
+    p = gemeinsam.standard_argumente(__doc__, METHODE, ["selbst", "zufall", "leicht", "mittel", "schwer"], ["duell"])
     p.add_argument("--lambda", dest="lam", type=float, help=f"0 = TD, 1 = Monte-Carlo (Standard {LAMBDA})")
-    p.add_argument("--gamma", type=float, help=f"Diskontfaktor (Standard {GAMMA})")
-    p.add_argument("--lernrate", type=float, help=f"Lernrate alpha (Standard {LERNRATE})")
-    p.add_argument("--stopdatei", help="aufhören, sobald es diese Datei gibt")
+    p.add_argument("--ohne-symmetrie", action="store_true", help="Stellungen beim Lernen nicht drehen/spiegeln")
     a = p.parse_args()
     LAMBDA = a.lam if a.lam is not None else LAMBDA
     GAMMA = a.gamma if a.gamma is not None else GAMMA
     LERNRATE = a.lernrate if a.lernrate is not None else LERNRATE
-    STOPDATEI = a.stopdatei
+    SYMMETRIE = not a.ohne_symmetrie
     torch.set_num_threads(1)
     if a.modus == "train":
-        train(a.gegner, a.spiele or 10000, a.start or (DATEI if a.weiter else None))
+        train(a.gegner, a.spiele or 10000, a.start or (DATEI if a.weiter else None), a.stopdatei, a.stufe)
     elif a.modus == "test":
         test(a.spiele or 100)
     else:

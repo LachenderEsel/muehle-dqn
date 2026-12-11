@@ -101,7 +101,7 @@ if __name__ == "__main__":
     datei = sys.argv[1] if len(sys.argv) > 1 else dqn.DATEI
     torch.set_num_threads(1)
     modell = dqn.neues_netz()
-    modell.load_state_dict(torch.load(datei))
+    modell.load_state_dict(dqn.lade(datei)[0])          # neues und altes Speicherformat
     print(f"1) Dein Modell ({datei})", flush=True)
     miss(modell, "netz")
     print("2) Untrainiertes Netz", flush=True)

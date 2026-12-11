@@ -6,10 +6,12 @@ Hauptmenü: Spielen, eine KI trainieren, KI gegen KI zuschauen, Einstellungen (S
 Nach dem Training: testen und die Lernkurve ansehen (auch für ältere Läufe, als PNG speicherbar).
 Tasten: Zahlen und Pfeile im Menü, Enter bestätigen, Leertaste nochmal, T Tempo, M Ton, L Sprache, Esc zurück.
 
-Neue Methode einbauen: unten bei METHODEN eintragen, in Spiel.lade() laden und bei TRAIN_WERTE Standardwerte setzen.
+Neue Methode einbauen: Datei <methode>.py mit lade_spieler() und train/test anlegen, unten bei METHODEN, NAMEN
+und TRAIN_STANDARD eintragen, dazu einen Hilfetext "hilfe_methode_<methode>".
 """
 import csv
 import glob
+import importlib
 import json
 import math
 import os
@@ -66,11 +68,11 @@ PUNKTE = [(RASTER[x], RASTER[y]) for x, y in      # Mittelpunkte der 24 Felder a
           [(0, 0), (3, 0), (6, 0), (1, 1), (3, 1), (5, 1), (2, 2), (3, 2), (4, 2), (0, 3), (1, 3), (2, 3),
            (4, 3), (5, 3), (6, 3), (2, 4), (3, 4), (4, 4), (1, 5), (3, 5), (5, 5), (0, 6), (3, 6), (6, 6)]]
 DU, ER = 1, -1              # wie in MillEnv: 1 = schwarz, -1 = weiß (bei dir gelb)
-METHODEN = ["dqn", "td"]                                      # lernende Verfahren
+METHODEN = ["dqn", "dqn_zuege", "dqn_folge", "td"]            # lernende Verfahren, je eine Datei <methode>.py
 ALLE = ["zufall", "leicht", "mittel", "schwer"] + METHODEN    # Auswahl für "KI gegen KI"
 
 # ---------- Trainingsmenü: Zeilen, mögliche Werte, Standard je Methode ----------
-TRAIN_ZEILEN = ["methode", "gegner", "spiele", "anfang", "gamma", "lambda", "alpha"]
+TRAIN_ZEILEN = ["methode", "gegner", "spiele", "anfang", "gamma", "lambda", "symmetrie", "alpha"]
 TRAIN_WERTE = {
     "methode": METHODEN,
     "gegner": ["kurs", "selbst", "zufall", "leicht", "mittel", "schwer"],
@@ -78,11 +80,15 @@ TRAIN_WERTE = {
     "anfang": ["neu", "weiter"],
     "gamma": [0.8, 0.9, 0.95, 0.99],
     "lambda": [0.0, 0.5, 0.8, 0.9, 1.0],
+    "symmetrie": ["an", "aus"],
     "alpha": [1e-4, 5e-4, 1e-3],
 }
 TRAIN_STANDARD = {
     "dqn": dict(gegner="kurs", spiele=10000, anfang="neu", gamma=0.9, alpha=1e-4),
-    "td": dict(gegner="kurs", spiele=10000, anfang="neu", gamma=0.99, **{"lambda": 0.8}, alpha=5e-4),
+    "dqn_zuege": dict(gegner="kurs", spiele=10000, anfang="neu", gamma=0.9, alpha=1e-4),
+    "dqn_folge": dict(gegner="kurs", spiele=10000, anfang="neu", gamma=0.9, alpha=1e-4),
+    "td": dict(gegner="kurs", spiele=10000, anfang="neu", gamma=0.99, symmetrie="an", alpha=5e-4,
+               **{"lambda": 0.8}),
 }
 
 # ---------- Alle Texte: (Deutsch, Englisch, Spanisch) ----------
@@ -134,9 +140,16 @@ TEXTE = {
     "zeile_anfang": ("MODELL", "MODEL", "MODELO"),
     "zeile_gamma": ("GAMMA", "GAMMA", "GAMMA"),
     "zeile_lambda": ("LAMBDA", "LAMBDA", "LAMBDA"),
+    "zeile_symmetrie": ("SYMMETRIE", "SYMMETRY", "SIMETRÍA"),
     "zeile_alpha": ("ALPHA", "ALPHA", "ALFA"),
-    "hilfe_methode": ("DQN BEWERTET ZÜGE - TD BEWERTET STELLUNGEN", "DQN RATES MOVES - TD RATES POSITIONS",
-                      "DQN VALORA JUGADAS - TD POSICIONES"),
+    "hilfe_methode_dqn": ("WÄHLT STEIN UND RICHTUNG EINZELN", "PICKS PIECE AND DIRECTION SEPARATELY",
+                          "ELIGE FICHA Y DIRECCIÓN POR SEPARADO"),
+    "hilfe_methode_dqn_zuege": ("EIN AUSGANG PRO GANZEM ZUG", "ONE OUTPUT PER WHOLE MOVE",
+                                "UNA SALIDA POR JUGADA COMPLETA"),
+    "hilfe_methode_dqn_folge": ("BEWERTET DIE STELLUNG NACH DEM ZUG", "RATES THE POSITION AFTER THE MOVE",
+                                "VALORA LA POSICIÓN TRAS LA JUGADA"),
+    "hilfe_methode_td": ("WIE DQN STELLUNG, MIT LAMBDA + SYMMETRIE", "LIKE DQN AFTERSTATE + LAMBDA + SYMMETRY",
+                         "COMO DQN POSICIÓN + LAMBDA + SIMETRÍA"),
     "hilfe_gegner": ("KURS: DER GEGNER WIRD IMMER STÄRKER", "COURSE: THE OPPONENT GETS STRONGER",
                      "CURSO: EL RIVAL SE VUELVE MÁS FUERTE"),
     "hilfe_spiele": ("1000 SPIELE DAUERN ETWA 3-5 MINUTEN", "1000 GAMES TAKE ABOUT 3-5 MINUTES",
@@ -145,9 +158,12 @@ TEXTE = {
                      "CONTINUAR = SEGUIR CON {m}.PT"),
     "hilfe_gamma": ("WIE STARK DIE ZUKUNFT ZÄHLT", "HOW MUCH THE FUTURE COUNTS", "CUÁNTO CUENTA EL FUTURO"),
     "hilfe_lambda": ("0 = TD  1 = MONTE CARLO", "0 = TD  1 = MONTE CARLO", "0 = TD  1 = MONTE CARLO"),
+    "hilfe_symmetrie": ("JEDE STELLUNG GEDREHT UND GESPIEGELT LERNEN", "LEARN EVERY POSITION ROTATED + MIRRORED",
+                        "APRENDER CADA POSICIÓN GIRADA Y REFLEJADA"),
     "hilfe_alpha": ("LERNRATE: WIE GROSS JEDER LERNSCHRITT IST", "LEARNING RATE: HOW BIG EACH STEP IS",
                     "TASA DE APRENDIZAJE"),
     "nur_td": ("NUR FÜR TD", "ONLY FOR TD", "SOLO PARA TD"),
+    "ohne_sym": ("OHNE SYM", "NO SYM", "SIN SIM"),
     "neu": ("NEU", "NEW", "NUEVO"),
     "weiter": ("WEITER", "CONTINUE", "CONTINUAR"),
     "kein_modell": ("NOCH KEIN {m}.PT - WÄHLE NEU", "NO {m}.PT YET - CHOOSE NEW", "AÚN NO HAY {m}.PT - ELIGE NUEVO"),
@@ -205,7 +221,9 @@ TEXTE = {
 NAMEN = {"du": ("DU", "YOU", "TÚ"), "zufall": ("ZUFALL", "RANDOM", "AZAR"), "leicht": ("LEICHT", "EASY", "FÁCIL"),
          "mittel": ("MITTEL", "MEDIUM", "MEDIO"), "schwer": ("SCHWER", "HARD", "DIFÍCIL"),
          "kurs": ("KURS", "COURSE", "CURSO"), "selbst": ("SICH SELBST", "ITSELF", "SÍ MISMA"),
-         "dqn": ("DQN", "DQN", "DQN"), "td": ("TD", "TD", "TD")}
+         "dqn": ("DQN", "DQN", "DQN"), "td": ("TD", "TD", "TD"),
+         "dqn_zuege": ("DQN ZÜGE", "DQN MOVES", "DQN JUGADAS"),
+         "dqn_folge": ("DQN STELLUNG", "DQN AFTERSTATE", "DQN POSICIÓN")}
 
 # ---------- Pixelschrift: jeder Buchstabe 5x7, eine Hex-Zahl pro Zeile ----------
 SCHRIFT = {z: [int(h, 16) for h in zeilen.split()] for z, zeilen in {
@@ -536,7 +554,7 @@ class Spiel:
     GEGNERWAHL = [pygame.Rect(90, 190 + i * 80, 380, 60) for i in range(4)]
     DUELL = {DU: pygame.Rect(90, 210, 380, 64), ER: pygame.Rect(90, 360, 380, 64)}
     DUELL_START = pygame.Rect(150, 500, 260, 70)
-    TRAIN_Y = [118 + i * 60 for i in range(len(TRAIN_ZEILEN))]
+    TRAIN_Y = [112 + i * 54 for i in range(len(TRAIN_ZEILEN))]
     EINST_ZEILEN, EINST_Y = ["sprache", "thema", "ton"], [200, 290, 380]
     START_KNOPF = pygame.Rect(110, 585, 340, 64)
     KNOPFREIHEN = {1: [START_KNOPF],
@@ -666,12 +684,8 @@ class Spiel:
     def lade(art):
         if art == "du":
             return None
-        if art == "dqn":
-            from dqn import DQNPlayer                          # erst hier, weil PyTorch langsam lädt
-            return DQNPlayer()
-        if art == "td":
-            from td import TDPlayer
-            return TDPlayer()
+        if art in METHODEN:                                    # erst hier, weil PyTorch langsam lädt
+            return importlib.import_module(art).lade_spieler()
         return make_npc(art)
 
     def starte(self, schwarz, gelb):
@@ -817,7 +831,7 @@ class Spiel:
             return "-"
         if zeile in ("methode", "gegner"):
             return self.name(w)
-        if zeile == "anfang":
+        if zeile in ("anfang", "symmetrie"):
             return self.t(w)
         if zeile == "alpha":
             return f"{w:.4f}".rstrip("0")
@@ -846,7 +860,7 @@ class Spiel:
         argumente = ["--gegner", w["gegner"], "--spiele", str(w["spiele"]), "--gamma", str(w["gamma"]),
                      "--lernrate", str(w["alpha"]), "--stopdatei", STOPDATEI]
         if m == "td":
-            argumente += ["--lambda", str(w["lambda"])]
+            argumente += ["--lambda", str(w["lambda"])] + (["--ohne-symmetrie"] if w["symmetrie"] == "aus" else [])
         if w["anfang"] == "weiter":
             argumente.append("--weiter")
         self.trainer.starte(m, "train", argumente)
@@ -875,12 +889,16 @@ class Spiel:
 
     @staticmethod
     def log_methode(datei):
-        return "td" if datei.startswith("td_") else "dqn" if datei.startswith("log_") else None
+        """Welche Methode hat das Log geschrieben? "dqn_folge_log_..." -> dqn_folge, altes "log_..." -> dqn"""
+        if datei.startswith("log_"):
+            return "dqn"
+        return next((m for m in sorted(METHODEN, key=len, reverse=True) if datei.startswith(m + "_log_")), None)
 
     def log_name(self, datei):
-        m = re.match(r"(td_)?log_\d\d(\d\d)(\d\d)(\d\d)_(\d\d)(\d\d)\d\d\.csv$", datei)
-        if m:
-            return f"{'TD' if m[1] else 'DQN'} {m[4]}.{m[3]}.{m[2]} {m[5]}:{m[6]}"
+        m = re.search(r"log_\d\d(\d\d)(\d\d)(\d\d)_(\d\d)(\d\d)\d\d\.csv$", datei)
+        methode = self.log_methode(datei)
+        if m and methode:
+            return f"{self.name(methode)} {m[3]}.{m[2]}.{m[1]} {m[4]}:{m[5]}"
         return os.path.splitext(datei)[0]
 
     def lade_log(self, datei):
@@ -904,7 +922,7 @@ class Spiel:
                 versatz = x
             x, letztes = versatz + spiel, spiel
             punkte.append((x, z.get("gegner") or "?", *werte))
-        params = {k: zeilen[-1][k] for k in ("lambda", "gamma", "lernrate") if zeilen and zeilen[-1].get(k)}
+        params = {k: zeilen[-1][k] for k in ("lambda", "gamma", "lernrate", "symmetrie") if zeilen and zeilen[-1].get(k)}
         self.log_daten[datei] = (stempel, (punkte, params))
         return punkte, params
 
@@ -1288,7 +1306,8 @@ class Spiel:
             self.zeige_hinweis(548)
         else:
             zeile = TRAIN_ZEILEN[self.zeile_train]
-            hilfe = self.t("nur_td") if self.wert(zeile) is None else self.t("hilfe_" + zeile, m=m)
+            schluessel = "hilfe_methode_" + m if zeile == "methode" else "hilfe_" + zeile
+            hilfe = self.t("nur_td") if self.wert(zeile) is None else self.t(schluessel, m=m)
             schreibe(self.bild, hilfe, BREITE // 2, 548, 2, GRAU, mittig=True)
         self.fusszeile("  ".join((self.t("pfeile"), self.t("enter"), self.t("esc_zurueck"))))
 
@@ -1365,6 +1384,8 @@ class Spiel:
     def plot_info(self, punkte, params):
         info = [f"{name} {params[k]}" for k, name in (("lambda", "LAMBDA"), ("gamma", "GAMMA"),
                                                       ("lernrate", self.t("zeile_alpha"))) if k in params]
+        if params.get("symmetrie") == "0":                     # nur erwähnen, wenn ausgeschaltet
+            info.append(self.t("ohne_sym"))
         return "  ".join(info) or self.t("spiele_gesamt", n=punkte[-1][0] if punkte else 0)   # alte Logs: ohne Parameter
 
     def zeichne_legende(self, y, textfarbe):

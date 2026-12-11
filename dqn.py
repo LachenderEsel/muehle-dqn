@@ -1,28 +1,29 @@
 """DQN für Mühle (Double DQN mit Replay Buffer, Target-Netz und ausgeblendeten verbotenen Zügen).
 
+Das Netz entscheidet jede TEILAKTION einzeln: Stein setzen, Stein wählen, Richtung, Stein wegnehmen.
+
 Automatisch steigern:  python dqn.py train --gegner kurs --spiele 10000
-Von Modell starten:    python dqn.py train --gegner kurs --spiele 10000 --start lauf3_gamma09.pt
-Fester Gegner:         python dqn.py train --gegner leicht --spiele 3000 --start lauf3_gamma09.pt
+Weitertrainieren:      python dqn.py train --weiter --spiele 10000      (Kurs geht dort weiter, wo er war)
+Von Modell starten:    python dqn.py train --start lauf3_gamma09.pt
+Fester Gegner:         python dqn.py train --gegner leicht --spiele 3000 --weiter
 Testen:                python dqn.py test
 Eigene Werte:          python dqn.py train --gamma 0.95 --lernrate 5e-4
 
---weiter ist dasselbe wie --start dqn.pt. Ohne --start/--weiter fängt das Modell bei null an.
+Kurs: Gegner mit 100 %, 90 %, ... 0 % Zufallszügen, dann "schwer". Danach Rotation:
+100, schwer, 90, schwer, 10, schwer, 80, schwer, ... 50, schwer, und wieder von vorn.
+Gewechselt wird bei 70 Siegen in 100 Spielen (in der Rotation spätestens nach 1000 Spielen).
 Strg+C bricht das Training ab und speichert vorher. Alte Modelle und Logs werden nie überschrieben.
 """
-import argparse
-import csv
-import os
 import random
-import shutil
-import time
 from collections import deque
 
 import numpy as np
 import torch
 import torch.nn as nn
 
+import gemeinsam
 from MillEnv import MillEnv
-from npcs import EasyNPC, make_npc
+from gemeinsam import MAX_AKTIONEN, ergebnis, lade, vorsprung
 
 # ---------- Hyperparameter: hier kannst du experimentieren ----------
 GAMMA = 0.9             # wie wichtig ist die Zukunft?
@@ -34,10 +35,8 @@ LERNE_ALLE = 2          # ein Lernschritt pro 2 eigene Aktionen
 TARGET_ALLE = 1_000     # Target-Netz so oft aktualisieren (in Lernschritten)
 EPS_START, EPS_ENDE = 1.0, 0.05
 R_STEIN = 0.1           # kleine Belohnung pro Stein Vorsprung (Sieg = +1, Niederlage = -1)
-KURS_ZIEL = 70          # Kurs: ab so vielen Siegen in 100 Spielen wird der Gegner stärker
-MAX_AKTIONEN = 400
-STOPDATEI = None        # gibt es diese Datei, hört das Training nach dem aktuellen Spiel auf (für die Oberfläche)      # danach zählt das Spiel als Remis
 
+METHODE = "dqn"
 DATEI = "dqn.pt"
 N_ZUSTAND = 80
 N_AKTIONEN = 76         # 24 setzen/springen + 24 Stein wählen + 24 wegnehmen + 4 Richtungen
@@ -65,17 +64,12 @@ def erlaubt(env):
     return maske
 
 
-def vorsprung(env, farbe):
-    ich, er = (1, 0) if farbe == 1 else (0, 1)
-    return env.onBoard[ich] + env.inHand[ich] - env.onBoard[er] - env.inHand[er]
-
-
 # ---------- Das Modell ----------
-def neues_netz():
+def neues_netz(n_aktionen=N_AKTIONEN, n_zustand=N_ZUSTAND):
     """Eingabe: Zustand. Ausgabe: ein Q-Wert pro Aktion."""
-    return nn.Sequential(nn.Linear(N_ZUSTAND, 256), nn.ReLU(),
+    return nn.Sequential(nn.Linear(n_zustand, 256), nn.ReLU(),
                          nn.Linear(256, 256), nn.ReLU(),
-                         nn.Linear(256, N_AKTIONEN))
+                         nn.Linear(256, n_aktionen))
 
 
 def beste_aktion(netz, s, maske):
@@ -90,20 +84,29 @@ class DQNPlayer:
 
     def __init__(self, datei=DATEI):
         self.netz = neues_netz()
-        self.netz.load_state_dict(torch.load(datei))
+        self.netz.load_state_dict(lade(datei)[0])
 
     def act(self, env):
         return beste_aktion(self.netz, zustand(env), erlaubt(env)) - OFFSET[env.moveNeeded]
 
 
+def lade_spieler(datei=DATEI):
+    return DQNPlayer(datei)
+
+
 # ---------- Lernen ----------
 class Lerner:
-    def __init__(self):
-        self.netz, self.target = neues_netz(), neues_netz()
+    def __init__(self, n_aktionen=N_AKTIONEN, gamma=None, lernrate=None):
+        self.gamma = GAMMA if gamma is None else gamma
+        self.netz, self.target = neues_netz(n_aktionen), neues_netz(n_aktionen)
         self.target.load_state_dict(self.netz.state_dict())
-        self.opt = torch.optim.Adam(self.netz.parameters(), lr=LERNRATE)
+        self.opt = torch.optim.Adam(self.netz.parameters(), lr=LERNRATE if lernrate is None else lernrate)
         self.buffer = deque(maxlen=BUFFER)
         self.aktionen = self.schritte = 0
+
+    def lade(self, gewichte):
+        self.netz.load_state_dict(gewichte)
+        self.target.load_state_dict(gewichte)
 
     def merke(self, *erfahrung):
         """Eine Erfahrung (s, a, r, s', erlaubte Aktionen in s', Ende?) in den Replay Buffer legen."""
@@ -121,7 +124,7 @@ class Lerner:
         with torch.no_grad():                                                   # Double DQN:
             a2 = self.netz(s2).masked_fill(~maske2, -1e9).argmax(1, keepdim=True)  # Netz wählt a' ...
             q2 = self.target(s2).gather(1, a2).squeeze(1)                       # ... Target-Netz bewertet
-            ziel = r + GAMMA * q2 * weiter
+            ziel = r + self.gamma * q2 * weiter
         fehler = nn.functional.smooth_l1_loss(q, ziel)
         self.opt.zero_grad()
         fehler.backward()
@@ -130,11 +133,6 @@ class Lerner:
         self.schritte += 1
         if self.schritte % TARGET_ALLE == 0:
             self.target.load_state_dict(self.netz.state_dict())
-
-
-def ergebnis(env, farbe):
-    w = env.isFinished()
-    return 1 if w == farbe else -1 if w == -farbe else 0
 
 
 def trainingsspiel(lerner, npc, farbe, eps):
@@ -162,88 +160,30 @@ def trainingsspiel(lerner, npc, farbe, eps):
     return e
 
 
-def kurs_gegner(fehler):
-    """Gegner mit einstellbarer Fehlerquote: 100 % = zufall, 50 % = leicht, 0 % = mittel, danach schwer."""
-    if fehler < 0:
-        return "schwer", make_npc("schwer")
-    return f"fehler{fehler}", EasyNPC(fehler / 100)
-
-
-def train(gegner, spiele, start_datei):
-    lerner, kurs, fehler = Lerner(), gegner == "kurs", 100
-    name, npc = kurs_gegner(fehler) if kurs else (gegner, make_npc(gegner))
-    if start_datei:
-        lerner.netz.load_state_dict(torch.load(start_datei))
-        lerner.target.load_state_dict(lerner.netz.state_dict())
-        print("Starte mit dem Modell", start_datei)
-    else:
-        print("Starte mit einem NEUEN, untrainierten Modell")
-    zeit = time.strftime("%Y%m%d_%H%M%S")
-    if os.path.exists(DATEI):
-        shutil.copy(DATEI, f"alt_{zeit}.pt")
-        print(f"Bisheriges {DATEI} gesichert als alt_{zeit}.pt")
+def epsilon_plan(gegner, spiele, start_datei):
+    """(Start, Ende, Spiele): beim Weitertrainieren weniger erkunden, im Kurs schneller sinken."""
     eps_start = 0.2 if start_datei else EPS_START
-    eps_spiele = (500 if start_datei else 1250) if kurs else spiele / 2    # so lange sinkt epsilon
-    letzte, start = deque(maxlen=100), time.time()
-    with open(f"log_{zeit}.csv", "w", newline="") as f:
-        log = csv.writer(f)
-        log.writerow(["gegner", "spiel", "siege", "remis", "niederlagen", "epsilon", "gamma", "lernrate"])
-        print(f"Einstellungen: gamma={GAMMA} lernrate={LERNRATE} spiele={spiele} gegner={gegner}", flush=True)
-        try:
-            for i in range(1, spiele + 1):
-                eps = max(EPS_ENDE, eps_start - (eps_start - EPS_ENDE) * i / eps_spiele)
-                letzte.append(trainingsspiel(lerner, npc, 1 if i % 2 else -1, eps))
-                if STOPDATEI and os.path.exists(STOPDATEI):           # die Oberfläche bittet ums Aufhören
-                    print("Gestoppt.", flush=True)
-                    break
-                if i % 100 == 0:
-                    z = [letzte.count(1), letzte.count(0), letzte.count(-1)]
-                    print(f"Spiel {i:5d}/{spiele} gegen {name} | letzte 100: {z[0]} Siege, {z[1]} Remis, "
-                          f"{z[2]} Niederlagen | epsilon {eps:.2f} | {time.time() - start:.0f} s", flush=True)
-                    log.writerow([name, i, *z, round(eps, 3), GAMMA, LERNRATE])
-                    f.flush()
-                    torch.save(lerner.netz.state_dict(), DATEI)
-                    if kurs and z[0] >= KURS_ZIEL and fehler >= 0:      # Stufe geschafft
-                        torch.save(lerner.netz.state_dict(), f"kurs_{zeit}_{name}.pt")
-                        fehler -= 10
-                        name, npc = kurs_gegner(fehler)
-                        print(f"   >>> Stufe geschafft! Naechster Gegner: {name}", flush=True)
-        except KeyboardInterrupt:
-            print("Abgebrochen.")
-    torch.save(lerner.netz.state_dict(), DATEI)
-    print("Modell gespeichert:", DATEI, "| Log:", f"log_{zeit}.csv")
+    eps_spiele = (500 if start_datei else 1250) if gegner == "kurs" else spiele / 2
+    return eps_start, EPS_ENDE, eps_spiele
+
+
+def train(gegner, spiele, start_datei, stopdatei=None, stufe=None):
+    gemeinsam.trainieren(METHODE, Lerner(), trainingsspiel, gegner, spiele, start_datei,
+                         epsilon_plan(gegner, spiele, start_datei),
+                         {"gamma": GAMMA, "lernrate": LERNRATE}, stopdatei, stufe=stufe)
 
 
 def test(spiele):
-    spieler = DQNPlayer()
-    for gegner in ["zufall", "leicht", "mittel", "schwer"]:
-        e = []
-        for i in range(spiele):
-            env, npc, farbe = MillEnv(), make_npc(gegner), 1 if i % 2 else -1
-            for _ in range(MAX_AKTIONEN):
-                if env.isFinished() != 0:
-                    break
-                env.makeMove((spieler if env.isPlaying == farbe else npc).act(env))
-            e.append(ergebnis(env, farbe))
-        print(f"gegen {gegner:7s}: {e.count(1)} Siege, {e.count(0)} Remis, {e.count(-1)} Niederlagen", flush=True)
+    gemeinsam.teste(DQNPlayer(), spiele)
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser()
-    p.add_argument("modus", choices=["train", "test"])
-    p.add_argument("--gegner", default="kurs", choices=["kurs", "zufall", "leicht", "mittel", "schwer"])
-    p.add_argument("--spiele", type=int, default=None)
-    p.add_argument("--weiter", action="store_true", help="vorhandenes dqn.pt weitertrainieren")
-    p.add_argument("--start", help="mit diesem Modell starten, z. B. lauf3_gamma09.pt")
-    p.add_argument("--gamma", type=float, help=f"Diskontfaktor (Standard {GAMMA})")
-    p.add_argument("--lernrate", type=float, help=f"Lernrate alpha (Standard {LERNRATE})")
-    p.add_argument("--stopdatei", help="aufhören, sobald es diese Datei gibt")
+    p = gemeinsam.standard_argumente(__doc__, METHODE, ["zufall", "leicht", "mittel", "schwer"])
     x = p.parse_args()
     GAMMA = x.gamma if x.gamma is not None else GAMMA
     LERNRATE = x.lernrate if x.lernrate is not None else LERNRATE
-    STOPDATEI = x.stopdatei
     torch.set_num_threads(1)                    # bei so kleinem Netz schneller
     if x.modus == "train":
-        train(x.gegner, x.spiele or 3000, x.start or (DATEI if x.weiter else None))
+        train(x.gegner, x.spiele or 3000, x.start or (DATEI if x.weiter else None), x.stopdatei, x.stufe)
     else:
         test(x.spiele or 100)
